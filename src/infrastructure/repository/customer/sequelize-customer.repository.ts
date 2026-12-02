@@ -1,3 +1,4 @@
+import { Op, where as sequelizeWhere, fn, col } from "sequelize";
 import { CustomerEntity, CustomerCreateInput, CustomerUpdateData } from "../../../domain/customer/customer.entity";
 import { CustomerRepository } from "../../../domain/customer/customer.repository";
 import { SequelizeCustomer } from "../../model/customer/customer.model";
@@ -5,6 +6,10 @@ import { SequelizePriceTier } from "../../model/price-tier/price-tier.model";
 import { QueryOptions } from "../../../domain/common";
 
 export class SequelizeCustomerRepository implements CustomerRepository {
+    private static readonly ACCENT_SOURCE = 'áéíóúüñàèìòùâêîôûäëïö';
+    private static readonly ACCENT_TARGET = 'aeiouunaeiouaeiouaeio';
+    private static readonly SEARCHABLE_FIELDS = ['cus_name', 'cus_address', 'cus_contactname', 'cus_phone'] as const;
+
     private readonly defaultInclude = [
         {
             model: SequelizePriceTier,
@@ -13,12 +18,51 @@ export class SequelizeCustomerRepository implements CustomerRepository {
         }
     ];
 
+    private buildWhereClause(cmp_uuid: string, options?: QueryOptions): any {
+        const conditions: any[] = [{ cmp_uuid }];
+
+        if (
+            options?.where &&
+            (Object.keys(options.where).length > 0 || Object.getOwnPropertySymbols(options.where).length > 0)
+        ) {
+            conditions.push(options.where);
+        }
+
+        const rawSearch = options?.search?.trim();
+        if (rawSearch && rawSearch.toLowerCase() !== 'all') {
+            const normalizedSearch = rawSearch
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .toLowerCase();
+
+            const tokens = normalizedSearch.split(/\s+/).filter(Boolean);
+
+            for (const token of tokens) {
+                const escapedToken = token.replace(/[\\%_]/g, '\\$&');
+                const pattern = `%${escapedToken}%`;
+
+                conditions.push({
+                    [Op.or]: SequelizeCustomerRepository.SEARCHABLE_FIELDS.map((field) =>
+                        sequelizeWhere(
+                            fn(
+                                'translate',
+                                fn('lower', fn('COALESCE', col(`${SequelizeCustomer.name}.${field}`), '')),
+                                SequelizeCustomerRepository.ACCENT_SOURCE,
+                                SequelizeCustomerRepository.ACCENT_TARGET
+                            ),
+                            { [Op.iLike]: pattern }
+                        )
+                    )
+                });
+            }
+        }
+
+        return conditions.length === 1 ? conditions[0] : { [Op.and]: conditions };
+    }
+
     async getCustomers(cmp_uuid: string, options?: QueryOptions): Promise<CustomerEntity[] | null> {
         try {
-            const whereClause: any = { cmp_uuid };
-            if (options?.where) {
-                Object.assign(whereClause, options.where);
-            }
+            const whereClause = this.buildWhereClause(cmp_uuid, options);
 
             const customers = await SequelizeCustomer.findAll({
                 where: whereClause,
@@ -41,10 +85,7 @@ export class SequelizeCustomerRepository implements CustomerRepository {
 
     async getCustomersAndCount(cmp_uuid: string, options?: QueryOptions): Promise<{ count: number; rows: CustomerEntity[] } | null> {
         try {
-            const whereClause: any = { cmp_uuid };
-            if (options?.where) {
-                Object.assign(whereClause, options.where);
-            }
+            const whereClause = this.buildWhereClause(cmp_uuid, options);
 
             const { count, rows } = await SequelizeCustomer.findAndCountAll({
                 where: whereClause,
