@@ -1,7 +1,6 @@
 import { Request, Response } from "express";
 import { CustomerUseCase } from "../../../application/customer/customer-use-case";
 import { getPaginationQuery, paginateDbResult } from "../../services/paginator.service";
-import { Op } from "sequelize";
 
 export class CustomerController {
     constructor(private readonly customerUseCase: CustomerUseCase) {
@@ -36,21 +35,13 @@ export class CustomerController {
             if (prct_uuid) {
                 where.prct_uuid = prct_uuid;
             }
-            if (search && search.trim() !== '' && search.toLowerCase() !== 'all') {
-                const term = `%${search.trim()}%`;
-                where[Op.or] = [
-                    { cus_name: { [Op.iLike]: term } },
-                    { cus_address: { [Op.iLike]: term } },
-                    { cus_phone: { [Op.iLike]: term } },
-                    { cus_contactname: { [Op.iLike]: term } }
-                ];
-            }
 
             if (page && perPage) {
                 const paginationQuery = getPaginationQuery(page, perPage);
                 const result = await this.customerUseCase.getCustomersAndCount(cmp_uuid, {
                     ...paginationQuery,
-                    where
+                    where,
+                    search
                 });
 
                 return res.status(200).json({
@@ -59,7 +50,7 @@ export class CustomerController {
                     ...paginateDbResult(result, page, perPage)
                 });
             } else {
-                const customers = await this.customerUseCase.getCustomers(cmp_uuid, { where });
+                const customers = await this.customerUseCase.getCustomers(cmp_uuid, { where, search });
                 return res.status(200).json({
                     success: true,
                     message: "Clientes retornados.",
