@@ -29,4 +29,5 @@ export interface QueryOptions {
     offset?: number;
     order?: any;
     where?: any;
+    search?: string;
 }
