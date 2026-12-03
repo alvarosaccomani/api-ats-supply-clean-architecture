@@ -36,6 +36,7 @@ export class OrderController {
             const scheduledDate = req.query.scheduledDate as string | undefined;
             const scheduledFrom = req.query.scheduledFrom as string | undefined;
             const scheduledTo = req.query.scheduledTo as string | undefined;
+            const requiresInvoice = req.query.requiresInvoice !== undefined ? req.query.requiresInvoice === 'true' : undefined;
 
             const where: any = {};
             if (status) {
@@ -49,6 +50,9 @@ export class OrderController {
             }
             if (usr_uuid_driver) {
                 where.usr_uuid_driver = usr_uuid_driver;
+            }
+            if (requiresInvoice !== undefined) {
+                where.ord_requiresinvoice = requiresInvoice;
             }
             if (scheduledDate) {
                 where.ord_scheduleddate = scheduledDate.trim().slice(0, 10);
@@ -143,7 +147,7 @@ export class OrderController {
         try {
             const cmp_uuid = (req.params.cmp_uuid || req.body.cmp_uuid || (req as any).tenant?.cmp_uuid) as string;
             const usr_uuid_seller = req.body.usr_uuid_seller || (req as any).user?.usr_uuid;
-            const { cus_uuid, usr_uuid_driver, ord_orderdate, ord_scheduleddate, ord_deliverydate, ord_status, ord_notes, details } = req.body;
+            const { cus_uuid, usr_uuid_driver, ord_orderdate, ord_scheduleddate, ord_deliverydate, ord_status, ord_requiresinvoice, ord_notes, details } = req.body;
 
             if (!cmp_uuid) {
                 return res.status(400).json({
@@ -162,6 +166,7 @@ export class OrderController {
                 ord_scheduleddate,
                 ord_deliverydate,
                 ord_status,
+                ord_requiresinvoice: ord_requiresinvoice !== undefined ? Boolean(ord_requiresinvoice) : undefined,
                 ord_notes,
                 details: details || []
             });
@@ -185,7 +190,7 @@ export class OrderController {
         try {
             const cmp_uuid = (req.params.cmp_uuid || req.body.cmp_uuid || (req as any).tenant?.cmp_uuid) as string;
             const ord_uuid = req.params.ord_uuid;
-            const { cus_uuid, usr_uuid_driver, ord_scheduleddate, ord_deliverydate, ord_status, ord_notes, details } = req.body;
+            const { cus_uuid, usr_uuid_driver, ord_scheduleddate, ord_deliverydate, ord_status, ord_requiresinvoice, ord_notes, details } = req.body;
 
             if (!cmp_uuid || !ord_uuid) {
                 return res.status(400).json({
@@ -205,6 +210,7 @@ export class OrderController {
                 ord_scheduleddate,
                 ord_deliverydate,
                 ord_status,
+                ord_requiresinvoice: ord_requiresinvoice !== undefined ? Boolean(ord_requiresinvoice) : undefined,
                 ord_notes,
                 details
             });
