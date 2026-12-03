@@ -6,10 +6,12 @@ export type OrderStatus = 'PENDIENTE_DE_ENTREGA' | 'ENTREGADO_DEBE' | 'PAGADO' |
 export interface OrderEntity {
     cmp_uuid: string;
     ord_uuid: string;
+    ord_number?: number | null;
     cus_uuid: string;
     usr_uuid_seller: string;
     usr_uuid_driver?: string | null;
     ord_orderdate: Date;
+    ord_scheduleddate?: string | null;
     ord_deliverydate?: Date | null;
     ord_status: OrderStatus;
     ord_totalamount: number;
@@ -38,10 +40,12 @@ export interface OrderEntity {
 export interface OrderCreateInput {
     cmp_uuid: string;
     ord_uuid?: string;
+    ord_number?: number | null;
     cus_uuid: string;
     usr_uuid_seller: string;
     usr_uuid_driver?: string | null;
     ord_orderdate?: Date | string;
+    ord_scheduleddate?: Date | string | null;
     ord_deliverydate?: Date | string | null;
     ord_status?: OrderStatus;
     ord_paidamount?: number;
@@ -53,6 +57,7 @@ export interface OrderUpdateData {
     cus_uuid?: string;
     usr_uuid_driver?: string | null;
     usr_uuid_operator?: string | null;
+    ord_scheduleddate?: Date | string | null;
     ord_deliverydate?: Date | string | null;
     ord_status?: OrderStatus;
     ord_paidamount?: number;
