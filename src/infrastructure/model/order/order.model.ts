@@ -9,10 +9,12 @@ import { SequelizeOrderDetail } from './order-detail.model';
 export class SequelizeOrder extends Model<OrderEntity, Partial<OrderEntity>> implements OrderEntity {
   declare cmp_uuid: string;
   declare ord_uuid: string;
+  declare ord_number: number | null;
   declare cus_uuid: string;
   declare usr_uuid_seller: string;
   declare usr_uuid_driver: string | null;
   declare ord_orderdate: Date;
+  declare ord_scheduleddate: string | null;
   declare ord_deliverydate: Date | null;
   declare ord_status: OrderStatus;
   declare ord_totalamount: number;
@@ -33,6 +35,10 @@ SequelizeOrder.init({
     primaryKey: true,
     allowNull: false
   },
+  ord_number: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
   cus_uuid: {
     type: DataTypes.STRING(40),
     allowNull: false
@@ -49,6 +55,10 @@ SequelizeOrder.init({
     type: DataTypes.DATE,
     defaultValue: DataTypes.NOW,
     allowNull: false
+  },
+  ord_scheduleddate: {
+    type: DataTypes.DATEONLY,
+    allowNull: true
   },
   ord_deliverydate: {
     type: DataTypes.DATE,
@@ -97,6 +107,15 @@ SequelizeOrder.init({
     {
       name: 'idx_ord_customer',
       fields: ['cmp_uuid', 'cus_uuid']
+    },
+    {
+      name: 'idx_ord_number_unique',
+      unique: true,
+      fields: ['cmp_uuid', 'ord_number']
+    },
+    {
+      name: 'idx_ord_scheduled_date',
+      fields: ['cmp_uuid', 'ord_scheduleddate']
     }
   ]
 });
