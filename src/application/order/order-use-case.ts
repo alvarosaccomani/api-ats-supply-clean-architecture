@@ -79,6 +79,7 @@ export class OrderUseCase {
             ord_status: order.ord_status,
             ord_totalamount: Number(order.ord_totalamount),
             ord_paidamount: Number(order.ord_paidamount) || 0,
+            ord_requiresinvoice: Boolean(order.ord_requiresinvoice),
             ord_notes: order.ord_notes ?? null,
             ord_createdat: order.ord_createdat ? TimezoneConverter.toIsoStringInTimezone(order.ord_createdat, 'America/Buenos_Aires') : null,
             ord_updatedat: order.ord_updatedat ? TimezoneConverter.toIsoStringInTimezone(order.ord_updatedat, 'America/Buenos_Aires') : null,
@@ -88,6 +89,9 @@ export class OrderUseCase {
                 cus_address: order.customer.cus_address,
                 cus_phone: order.customer.cus_phone ?? null,
                 cus_notes: order.customer.cus_notes ?? null,
+                cus_businesshours: order.customer.cus_businesshours ?? null,
+                cus_streetside: order.customer.cus_streetside ?? null,
+                cus_requiresinvoice: Boolean(order.customer.cus_requiresinvoice),
                 cus_lat: order.customer.cus_lat !== undefined && order.customer.cus_lat !== null ? Number(order.customer.cus_lat) : null,
                 cus_lng: order.customer.cus_lng !== undefined && order.customer.cus_lng !== null ? Number(order.customer.cus_lng) : null,
                 cus_hascredit: Boolean(order.customer.cus_hascredit),
@@ -268,6 +272,10 @@ export class OrderUseCase {
                 ...input,
                 ord_number: nextOrderNumber,
                 ord_deliverydate: initialDeliveryDate,
+                ord_requiresinvoice:
+                    input.ord_requiresinvoice !== undefined
+                        ? Boolean(input.ord_requiresinvoice)
+                        : Boolean(customer.cus_requiresinvoice),
                 detailsWithPrices: resolvedDetails
             });
 
@@ -578,6 +586,7 @@ export class OrderUseCase {
                 ord_status: targetStatus,
                 ord_totalamount: newTotalAmount,
                 ord_paidamount: effectivePaidAmount,
+                ord_requiresinvoice: data.ord_requiresinvoice !== undefined ? Boolean(data.ord_requiresinvoice) : undefined,
                 ord_notes: data.ord_notes !== undefined ? (data.ord_notes ? data.ord_notes.trim() : null) : undefined,
                 details: newDetails
             };
