@@ -16,6 +16,7 @@ export interface OrderEntity {
     ord_status: OrderStatus;
     ord_totalamount: number;
     ord_paidamount?: number;
+    ord_requiresinvoice?: boolean;
     ord_notes?: string | null;
     ord_createdat?: Date;
     ord_updatedat?: Date;
@@ -49,6 +50,7 @@ export interface OrderCreateInput {
     ord_deliverydate?: Date | string | null;
     ord_status?: OrderStatus;
     ord_paidamount?: number;
+    ord_requiresinvoice?: boolean;
     ord_notes?: string | null;
     details: OrderDetailCreateInput[];
 }
@@ -61,6 +63,7 @@ export interface OrderUpdateData {
     ord_deliverydate?: Date | string | null;
     ord_status?: OrderStatus;
     ord_paidamount?: number;
+    ord_requiresinvoice?: boolean;
     ord_notes?: string | null;
     details?: OrderDetailCreateInput[];
 }
