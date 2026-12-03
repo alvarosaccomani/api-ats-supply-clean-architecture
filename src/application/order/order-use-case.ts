@@ -30,14 +30,51 @@ export class OrderUseCase {
         this.deleteOrder = this.deleteOrder.bind(this);
     }
 
+    private formatOrderRef(order: { ord_number?: number | null; ord_uuid: string }): string {
+        if (order.ord_number !== undefined && order.ord_number !== null) {
+            return `#${String(order.ord_number).padStart(4, '0')}`;
+        }
+        return `#${order.ord_uuid.substring(0, 8).toUpperCase()}`;
+    }
+
+    private normalizeScheduledDate(input: Date | string | null | undefined): string | null | undefined {
+        if (input === undefined) return undefined;
+        if (input === null || input === '') return null;
+        if (typeof input === 'string') {
+            const match = input.trim().match(/^(\d{4}-\d{2}-\d{2})/);
+            if (match) return match[1];
+            const parsed = new Date(input.trim());
+            if (!Number.isNaN(parsed.getTime())) {
+                return new Intl.DateTimeFormat('en-CA', {
+                    timeZone: 'America/Buenos_Aires',
+                    year: 'numeric',
+                    month: '2-digit',
+                    day: '2-digit'
+                }).format(parsed);
+            }
+            return null;
+        }
+        if (input instanceof Date && !Number.isNaN(input.getTime())) {
+            return new Intl.DateTimeFormat('en-CA', {
+                timeZone: 'America/Buenos_Aires',
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit'
+            }).format(input);
+        }
+        return null;
+    }
+
     private formatOrder(order: OrderEntity) {
         return {
             cmp_uuid: order.cmp_uuid,
             ord_uuid: order.ord_uuid,
+            ord_number: order.ord_number !== undefined && order.ord_number !== null ? Number(order.ord_number) : null,
             cus_uuid: order.cus_uuid,
             usr_uuid_seller: order.usr_uuid_seller,
             usr_uuid_driver: order.usr_uuid_driver ?? null,
             ord_orderdate: TimezoneConverter.toIsoStringInTimezone(order.ord_orderdate, 'America/Buenos_Aires'),
+            ord_scheduleddate: order.ord_scheduleddate ?? null,
             ord_deliverydate: order.ord_deliverydate ? TimezoneConverter.toIsoStringInTimezone(order.ord_deliverydate, 'America/Buenos_Aires') : null,
             ord_status: order.ord_status,
             ord_totalamount: Number(order.ord_totalamount),
@@ -50,6 +87,7 @@ export class OrderUseCase {
                 cus_name: order.customer.cus_name,
                 cus_address: order.customer.cus_address,
                 cus_phone: order.customer.cus_phone ?? null,
+                cus_notes: order.customer.cus_notes ?? null,
                 cus_lat: order.customer.cus_lat !== undefined && order.customer.cus_lat !== null ? Number(order.customer.cus_lat) : null,
                 cus_lng: order.customer.cus_lng !== undefined && order.customer.cus_lng !== null ? Number(order.customer.cus_lng) : null,
                 cus_hascredit: Boolean(order.customer.cus_hascredit),
@@ -222,8 +260,14 @@ export class OrderUseCase {
                 });
             }
 
+            const nextOrderNumber = await this.orderRepository.getNextOrderNumber(cmp_uuid, { transaction });
+            const initialStatus: OrderStatus = input.ord_status || 'PENDIENTE_DE_ENTREGA';
+            const initialDeliveryDate = input.ord_deliverydate ?? (this.isDeliveredStatus(initialStatus) ? new Date() : null);
+
             const orderValue = new OrderValue({
                 ...input,
+                ord_number: nextOrderNumber,
+                ord_deliverydate: initialDeliveryDate,
                 detailsWithPrices: resolvedDetails
             });
 
@@ -231,6 +275,8 @@ export class OrderUseCase {
             if (!createdOrder) {
                 throw new Error("No se pudo registrar la cabecera y detalle del pedido.");
             }
+
+            const orderRef = this.formatOrderRef(createdOrder);
 
             // Si el pedido se da de alta en estado de entrega directa, evaluar modo de stock
             const deductionMode = await this.getStockDeductionMode(cmp_uuid, { transaction });
@@ -243,7 +289,7 @@ export class OrderUseCase {
                         stkm_type: 'ORDER_OUT',
                         stkm_quantity: -Math.abs(Number(detail.ordd_quantity)),
                         stkm_referenceuuid: createdOrder.ord_uuid,
-                        stkm_notes: `Salida por entrega de pedido #${createdOrder.ord_uuid}`
+                        stkm_notes: `Salida por entrega de pedido ${orderRef}`
                     }, { transaction });
                 }
             }
@@ -261,7 +307,7 @@ export class OrderUseCase {
                     cusm_type: 'ORDER_DEBIT',
                     cusm_amount: orderTotal,
                     ord_uuid: createdOrder.ord_uuid,
-                    cusm_notes: `Débito en Cta. Cte. por alta de pedido #${createdOrder.ord_uuid}`
+                    cusm_notes: `Débito en Cta. Cte. por alta de pedido ${orderRef}`
                 }, { transaction });
             }
 
@@ -517,10 +563,18 @@ export class OrderUseCase {
                 effectivePaidAmount = advanceAvailable;
             }
 
+            let effectiveDeliveryDate: Date | null | undefined = undefined;
+            if (data.ord_deliverydate !== undefined) {
+                effectiveDeliveryDate = data.ord_deliverydate ? new Date(data.ord_deliverydate) : null;
+            } else if (!this.isDeliveredStatus(currentStatus) && this.isDeliveredStatus(targetStatus) && !currentOrder.ord_deliverydate) {
+                effectiveDeliveryDate = new Date();
+            }
+
             const updatePayload: Partial<OrderEntity> = {
                 cus_uuid: data.cus_uuid,
                 usr_uuid_driver: data.usr_uuid_driver,
-                ord_deliverydate: data.ord_deliverydate ? new Date(data.ord_deliverydate) : undefined,
+                ord_scheduleddate: this.normalizeScheduledDate(data.ord_scheduleddate),
+                ord_deliverydate: effectiveDeliveryDate,
                 ord_status: targetStatus,
                 ord_totalamount: newTotalAmount,
                 ord_paidamount: effectivePaidAmount,
