@@ -19,6 +19,7 @@ export class SequelizeOrder extends Model<OrderEntity, Partial<OrderEntity>> imp
   declare ord_status: OrderStatus;
   declare ord_totalamount: number;
   declare ord_paidamount: number;
+  declare ord_requiresinvoice: boolean;
   declare ord_notes: string | null;
   declare ord_createdat: Date;
   declare ord_updatedat: Date;
@@ -77,6 +78,11 @@ SequelizeOrder.init({
   ord_paidamount: {
     type: DataTypes.FLOAT,
     defaultValue: 0,
+    allowNull: false
+  },
+  ord_requiresinvoice: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
     allowNull: false
   },
   ord_notes: {
