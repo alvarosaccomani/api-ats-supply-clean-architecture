@@ -28,6 +28,9 @@ export class CustomerUseCase {
             cus_phone: customer.cus_phone ?? null,
             cus_contactname: customer.cus_contactname ?? null,
             cus_notes: customer.cus_notes ?? null,
+            cus_businesshours: customer.cus_businesshours ?? null,
+            cus_streetside: customer.cus_streetside ?? null,
+            cus_requiresinvoice: Boolean(customer.cus_requiresinvoice),
             cus_lat: customer.cus_lat !== undefined && customer.cus_lat !== null ? Number(customer.cus_lat) : null,
             cus_lng: customer.cus_lng !== undefined && customer.cus_lng !== null ? Number(customer.cus_lng) : null,
             cus_hascredit: Boolean(customer.cus_hascredit),
@@ -161,7 +164,17 @@ export class CustomerUseCase {
                 }
             }
 
-            const updated = await this.customerRepository.updateCustomer(cmp_uuid, cus_uuid, data, options);
+            const sanitizedData: CustomerUpdateData = { ...data };
+            if (sanitizedData.cus_businesshours !== undefined) {
+                sanitizedData.cus_businesshours = sanitizedData.cus_businesshours
+                    ? sanitizedData.cus_businesshours.trim()
+                    : null;
+            }
+            if (sanitizedData.cus_streetside !== undefined) {
+                sanitizedData.cus_streetside = CustomerValue.normalizeStreetSide(sanitizedData.cus_streetside as any);
+            }
+
+            const updated = await this.customerRepository.updateCustomer(cmp_uuid, cus_uuid, sanitizedData, options);
             if (!updated) {
                 throw new Error("No se pudo actualizar el cliente.");
             }
