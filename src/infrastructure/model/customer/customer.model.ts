@@ -1,6 +1,6 @@
 import { DataTypes, Model } from 'sequelize';
 import { sequelize } from '../../db/sequelize';
-import { CustomerEntity } from "../../../domain/customer/customer.entity";
+import { CustomerEntity, CustomerStreetSide } from "../../../domain/customer/customer.entity";
 import { SequelizePriceTier } from '../price-tier/price-tier.model';
 import { SequelizeCompany } from '../company/company.model';
 
@@ -13,6 +13,9 @@ export class SequelizeCustomer extends Model<CustomerEntity, Partial<CustomerEnt
   declare cus_phone: string | null;
   declare cus_contactname: string | null;
   declare cus_notes: string | null;
+  declare cus_businesshours: string | null;
+  declare cus_streetside: CustomerStreetSide | null;
+  declare cus_requiresinvoice: boolean;
   declare cus_lat: number | null;
   declare cus_lng: number | null;
   declare cus_hascredit: boolean;
@@ -56,6 +59,19 @@ SequelizeCustomer.init({
   cus_notes: {
     type: DataTypes.TEXT,
     allowNull: true
+  },
+  cus_businesshours: {
+    type: DataTypes.STRING(120),
+    allowNull: true
+  },
+  cus_streetside: {
+    type: DataTypes.STRING(15),
+    allowNull: true
+  },
+  cus_requiresinvoice: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+    allowNull: false
   },
   cus_lat: {
     type: DataTypes.DECIMAL(10, 8),
