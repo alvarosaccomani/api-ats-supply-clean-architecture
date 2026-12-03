@@ -1,6 +1,7 @@
 import { OrderEntity } from "../../../domain/order/order.entity";
 import { OrderDetailEntity } from "../../../domain/order/order-detail.entity";
 import { OrderRepository } from "../../../domain/order/order.repository";
+import { sequelize } from "../../db/sequelize";
 import { SequelizeOrder } from "../../model/order/order.model";
 import { SequelizeOrderDetail } from "../../model/order/order-detail.model";
 import { SequelizeCustomer } from "../../model/customer/customer.model";
@@ -14,7 +15,7 @@ export class SequelizeOrderRepository implements OrderRepository {
         {
             model: SequelizeCustomer,
             as: 'customer',
-            attributes: ['cus_uuid', 'cus_name', 'cus_address', 'cus_phone', 'cus_lat', 'cus_lng', 'cus_hascredit', 'prct_uuid'],
+            attributes: ['cus_uuid', 'cus_name', 'cus_address', 'cus_phone', 'cus_notes', 'cus_lat', 'cus_lng', 'cus_hascredit', 'prct_uuid'],
             include: [
                 {
                     model: SequelizePriceTier,
@@ -112,6 +113,29 @@ export class SequelizeOrderRepository implements OrderRepository {
             return order.get({ plain: true }) as OrderEntity;
         } catch (error: any) {
             console.error("Error en findOrderById (repository):", error.message);
+            throw error;
+        }
+    }
+
+    async getNextOrderNumber(cmp_uuid: string, options?: QueryOptions): Promise<number> {
+        try {
+            // Bloqueo transaccional por empresa para evitar colisiones concurrentes en PostgreSQL
+            if (options?.transaction) {
+                await sequelize.query('SELECT pg_advisory_xact_lock(hashtext(:cmp_uuid))', {
+                    replacements: { cmp_uuid },
+                    transaction: options.transaction
+                });
+            }
+
+            const maxNumber = await SequelizeOrder.max('ord_number', {
+                where: { cmp_uuid },
+                transaction: options?.transaction
+            });
+
+            const parsedMax = Number(maxNumber);
+            return Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax + 1 : 1;
+        } catch (error: any) {
+            console.error("Error en getNextOrderNumber (repository):", error.message);
             throw error;
         }
     }
