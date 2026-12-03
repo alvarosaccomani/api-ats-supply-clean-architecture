@@ -32,6 +32,10 @@ export class OrderController {
             const usr_uuid_driver = req.query.usr_uuid_driver as string | undefined;
             const startDate = req.query.startDate as string | undefined;
             const endDate = req.query.endDate as string | undefined;
+            const dateField = (req.query.dateField as string | undefined) || 'order';
+            const scheduledDate = req.query.scheduledDate as string | undefined;
+            const scheduledFrom = req.query.scheduledFrom as string | undefined;
+            const scheduledTo = req.query.scheduledTo as string | undefined;
 
             const where: any = {};
             if (status) {
@@ -46,13 +50,33 @@ export class OrderController {
             if (usr_uuid_driver) {
                 where.usr_uuid_driver = usr_uuid_driver;
             }
-            if (startDate || endDate) {
-                where.ord_orderdate = {};
-                if (startDate) {
-                    where.ord_orderdate[Op.gte] = new Date(startDate);
+            if (scheduledDate) {
+                where.ord_scheduleddate = scheduledDate.trim().slice(0, 10);
+            } else if (scheduledFrom || scheduledTo) {
+                where.ord_scheduleddate = {};
+                if (scheduledFrom) {
+                    where.ord_scheduleddate[Op.gte] = scheduledFrom.trim().slice(0, 10);
                 }
-                if (endDate) {
-                    where.ord_orderdate[Op.lte] = new Date(endDate);
+                if (scheduledTo) {
+                    where.ord_scheduleddate[Op.lte] = scheduledTo.trim().slice(0, 10);
+                }
+            } else if (startDate || endDate) {
+                if (dateField === 'scheduled') {
+                    where.ord_scheduleddate = {};
+                    if (startDate) {
+                        where.ord_scheduleddate[Op.gte] = startDate.trim().slice(0, 10);
+                    }
+                    if (endDate) {
+                        where.ord_scheduleddate[Op.lte] = endDate.trim().slice(0, 10);
+                    }
+                } else {
+                    where.ord_orderdate = {};
+                    if (startDate) {
+                        where.ord_orderdate[Op.gte] = new Date(startDate);
+                    }
+                    if (endDate) {
+                        where.ord_orderdate[Op.lte] = new Date(endDate);
+                    }
                 }
             }
 
@@ -119,7 +143,7 @@ export class OrderController {
         try {
             const cmp_uuid = (req.params.cmp_uuid || req.body.cmp_uuid || (req as any).tenant?.cmp_uuid) as string;
             const usr_uuid_seller = req.body.usr_uuid_seller || (req as any).user?.usr_uuid;
-            const { cus_uuid, usr_uuid_driver, ord_orderdate, ord_deliverydate, ord_status, ord_notes, details } = req.body;
+            const { cus_uuid, usr_uuid_driver, ord_orderdate, ord_scheduleddate, ord_deliverydate, ord_status, ord_notes, details } = req.body;
 
             if (!cmp_uuid) {
                 return res.status(400).json({
@@ -135,6 +159,7 @@ export class OrderController {
                 usr_uuid_seller,
                 usr_uuid_driver,
                 ord_orderdate,
+                ord_scheduleddate,
                 ord_deliverydate,
                 ord_status,
                 ord_notes,
@@ -160,7 +185,7 @@ export class OrderController {
         try {
             const cmp_uuid = (req.params.cmp_uuid || req.body.cmp_uuid || (req as any).tenant?.cmp_uuid) as string;
             const ord_uuid = req.params.ord_uuid;
-            const { cus_uuid, usr_uuid_driver, ord_deliverydate, ord_status, ord_notes, details } = req.body;
+            const { cus_uuid, usr_uuid_driver, ord_scheduleddate, ord_deliverydate, ord_status, ord_notes, details } = req.body;
 
             if (!cmp_uuid || !ord_uuid) {
                 return res.status(400).json({
@@ -177,6 +202,7 @@ export class OrderController {
                 cus_uuid,
                 usr_uuid_driver,
                 usr_uuid_operator,
+                ord_scheduleddate,
                 ord_deliverydate,
                 ord_status,
                 ord_notes,
