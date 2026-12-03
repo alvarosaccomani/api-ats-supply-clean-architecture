@@ -15,6 +15,7 @@ export class OrderValue implements OrderEntity {
     ord_status: OrderStatus;
     ord_totalamount: number;
     ord_paidamount?: number;
+    ord_requiresinvoice?: boolean;
     ord_notes?: string | null;
     ord_createdat?: Date;
     ord_updatedat?: Date;
@@ -64,6 +65,7 @@ export class OrderValue implements OrderEntity {
         this.ord_scheduleddate = OrderValue.normalizeScheduledDate(data.ord_scheduleddate, this.ord_orderdate);
         this.ord_deliverydate = data.ord_deliverydate ? new Date(data.ord_deliverydate) : null;
         this.ord_status = data.ord_status || 'PENDIENTE_DE_ENTREGA';
+        this.ord_requiresinvoice = Boolean(data.ord_requiresinvoice);
         this.ord_notes = data.ord_notes ? data.ord_notes.trim() : null;
 
         if (data.detailsWithPrices && data.detailsWithPrices.length > 0) {
