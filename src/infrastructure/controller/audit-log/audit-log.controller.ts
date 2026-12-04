@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { Op } from "sequelize";
 import { AuditLogUseCase } from "../../../application/audit-log/audit-log-use-case";
 import { getPaginationQuery, paginateDbResult } from "../../services/paginator.service";
+import { getAuthenticatedUserUuid, isAdminOrOwnerInCompany } from "../../utils/company-role.helper";
 
 export class AuditLogController {
     constructor(private readonly auditLogUseCase: AuditLogUseCase) {
@@ -11,12 +12,28 @@ export class AuditLogController {
 
     public async getAllCtrl(req: Request, res: Response) {
         try {
+            const authenticatedUserUuid = getAuthenticatedUserUuid(req);
+            if (!authenticatedUserUuid) {
+                return res.status(401).json({
+                    success: false,
+                    message: "Usuario no autenticado."
+                });
+            }
+
             const cmp_uuid = (req.params.cmp_uuid || req.query.cmp_uuid || (req as any).tenant?.cmp_uuid) as string;
             if (!cmp_uuid) {
                 return res.status(400).json({
                     success: false,
                     message: "No se pudieron recuperar los logs de auditoría.",
                     error: "Debe proporcionar el identificador de la empresa (cmp_uuid)."
+                });
+            }
+
+            const isAdmin = await isAdminOrOwnerInCompany(authenticatedUserUuid, cmp_uuid);
+            if (!isAdmin) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Solo los administradores tienen permiso para consultar el historial de auditoría."
                 });
             }
 
@@ -72,6 +89,14 @@ export class AuditLogController {
 
     public async getByEntityCtrl(req: Request, res: Response) {
         try {
+            const authenticatedUserUuid = getAuthenticatedUserUuid(req);
+            if (!authenticatedUserUuid) {
+                return res.status(401).json({
+                    success: false,
+                    message: "Usuario no autenticado."
+                });
+            }
+
             const cmp_uuid = (req.params.cmp_uuid || (req as any).tenant?.cmp_uuid) as string;
             const { entity, entityUuid } = req.params;
 
@@ -80,6 +105,14 @@ export class AuditLogController {
                     success: false,
                     message: "No se pudieron recuperar los logs de auditoría.",
                     error: "Debe proporcionar cmp_uuid, entity y entityUuid."
+                });
+            }
+
+            const isAdmin = await isAdminOrOwnerInCompany(authenticatedUserUuid, cmp_uuid);
+            if (!isAdmin) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Solo los administradores tienen permiso para consultar el historial de auditoría."
                 });
             }
 
