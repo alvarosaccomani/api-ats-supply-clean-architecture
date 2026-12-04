@@ -6,9 +6,11 @@ import { SequelizeStockMovementRepository } from "../../repository/stock-movemen
 import { SequelizeCompanySettingRepository } from "../../repository/company-setting/sequelize-company-setting.repository";
 import { SequelizeCustomerMovementRepository } from "../../repository/customer-movement/sequelize-customer-movement.repository";
 import { SequelizeOrderHistoryRepository } from "../../repository/order-history/sequelize-order-history.repository";
+import { SequelizeAuditLogRepository } from "../../repository/audit-log/sequelize-audit-log.repository";
 import { StockMovementUseCase } from "../../../application/stock-movement/stock-movement-use-case";
 import { CustomerMovementUseCase } from "../../../application/customer-movement/customer-movement-use-case";
 import { OrderHistoryUseCase } from "../../../application/order-history/order-history-use-case";
+import { AuditLogUseCase } from "../../../application/audit-log/audit-log-use-case";
 import { OrderUseCase } from "../../../application/order/order-use-case";
 import { OrderController } from "../../controller/order/order.controller";
 import { authMiddleware, tenantMiddleware } from "../../middlewares";
@@ -22,11 +24,13 @@ function configureOrderRoutes(app: Express, socketAdapter?: SocketAdapter) {
     const companySettingRepository = new SequelizeCompanySettingRepository();
     const customerMovementRepository = new SequelizeCustomerMovementRepository();
     const orderHistoryRepository = new SequelizeOrderHistoryRepository();
+    const auditLogRepository = new SequelizeAuditLogRepository();
 
     const stockMovementUseCase = new StockMovementUseCase(stockMovementRepository, productRepository);
     const orderHistoryUseCase = new OrderHistoryUseCase(orderHistoryRepository);
+    const auditLogUseCase = new AuditLogUseCase(auditLogRepository);
     const customerMovementUseCase = new CustomerMovementUseCase(customerMovementRepository, customerRepository, orderRepository, orderHistoryUseCase);
-    const orderUseCase = new OrderUseCase(orderRepository, customerRepository, productRepository, stockMovementUseCase, companySettingRepository, customerMovementUseCase, orderHistoryUseCase);
+    const orderUseCase = new OrderUseCase(orderRepository, customerRepository, productRepository, stockMovementUseCase, companySettingRepository, customerMovementUseCase, orderHistoryUseCase, auditLogUseCase);
     const controller = new OrderController(orderUseCase);
 
     const basePrefix = process.env.BASE_URL_API || 'api';
