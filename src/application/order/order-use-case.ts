@@ -1,3 +1,4 @@
+import { v4 as uuidv4 } from "uuid";
 import { OrderRepository } from "../../domain/order/order.repository";
 import { OrderValue } from "../../domain/order/order.value";
 import { OrderEntity, OrderCreateInput, OrderUpdateData, OrderStatus } from "../../domain/order/order.entity";
@@ -8,6 +9,7 @@ import { CompanySettingRepository } from "../../domain/company-setting/company-s
 import { StockMovementUseCase } from "../stock-movement/stock-movement-use-case";
 import { CustomerMovementUseCase } from "../customer-movement/customer-movement-use-case";
 import { OrderHistoryUseCase } from "../order-history/order-history-use-case";
+import { AuditLogUseCase } from "../audit-log/audit-log-use-case";
 import { QueryOptions } from "../../domain/common";
 import { TimezoneConverter } from "../../infrastructure/utils/TimezoneConverter";
 import { sequelize } from "../../infrastructure/db/sequelize";
@@ -20,7 +22,8 @@ export class OrderUseCase {
         private readonly stockMovementUseCase: StockMovementUseCase,
         private readonly companySettingRepository?: CompanySettingRepository,
         private readonly customerMovementUseCase?: CustomerMovementUseCase,
-        private readonly orderHistoryUseCase?: OrderHistoryUseCase
+        private readonly orderHistoryUseCase?: OrderHistoryUseCase,
+        private readonly auditLogUseCase?: AuditLogUseCase
     ) {
         this.getOrders = this.getOrders.bind(this);
         this.getOrdersAndCount = this.getOrdersAndCount.bind(this);
@@ -397,43 +400,139 @@ export class OrderUseCase {
 
             const currentStatus = currentOrder.ord_status;
             let targetStatus = data.ord_status || currentStatus;
+            const orderRef = this.formatOrderRef(currentOrder);
+            const operatorUuid = data.usr_uuid_operator || data.usr_uuid_driver || currentOrder.usr_uuid_driver || currentOrder.usr_uuid_seller;
 
             // Manejo de transiciones de stock
             const deductionMode = await this.getStockDeductionMode(cmp_uuid, { transaction });
             const wasDelivered = this.isDeliveredStatus(currentStatus);
             const willBeDelivered = this.isDeliveredStatus(targetStatus);
 
-            // 1. De Pendiente a Entregado: Descontar stock (solo si el modo es ON_DELIVERY)
+            // 1. Resolver y validar nuevos detalles ANTES de impactar stock o Cta. Cte.
+            let newDetails: OrderDetailEntity[] | undefined = undefined;
+            let newTotalAmount = Number(currentOrder.ord_totalamount) || 0;
+            const productNamesMap = new Map<string, string>();
+            for (const oldDetail of (currentOrder.details || [])) {
+                if (oldDetail.product?.prd_name) {
+                    productNamesMap.set(oldDetail.prd_uuid, oldDetail.product.prd_name);
+                }
+            }
+
+            const itemDiffNotes: string[] = [];
+            let itemsChanged = false;
+
+            if (data.details && data.details.length > 0) {
+                if (wasDelivered) {
+                    throw new Error("No se pueden modificar los ítems de un pedido que ya fue entregado.");
+                }
+
+                const customer = await this.customerRepository.findCustomerById(cmp_uuid, data.cus_uuid || currentOrder.cus_uuid, { transaction });
+                const customerPriceTier = customer?.prct_uuid;
+
+                newDetails = [];
+                for (const item of data.details) {
+                    const quantity = Number(item.ordd_quantity);
+                    if (isNaN(quantity) || quantity <= 0) {
+                        continue;
+                    }
+
+                    const product = await this.productRepository.findProductById(cmp_uuid, item.prd_uuid, { transaction });
+                    if (!product) {
+                        throw new Error(`El producto con ID ${item.prd_uuid} no existe.`);
+                    }
+                    if (!product.prd_active) {
+                        throw new Error(`El producto '${product.prd_name}' está inactivo y no se puede vender.`);
+                    }
+                    if (product.prd_type === 'SUPPLY') {
+                        throw new Error(`El artículo '${product.prd_name}' es un insumo / materia prima y no puede ser vendido en un pedido.`);
+                    }
+
+                    productNamesMap.set(product.prd_uuid, product.prd_name);
+
+                    let unitPrice = Number(item.ordd_unitprice);
+                    if (isNaN(unitPrice) || unitPrice <= 0) {
+                        const prices = await this.productRepository.getProductPrices(cmp_uuid, item.prd_uuid, { transaction });
+                        const tierPrice = (prices || []).find(p => p.prct_uuid === customerPriceTier);
+                        unitPrice = tierPrice ? Number(tierPrice.prdprc_price) : 0;
+                    }
+
+                    newDetails.push({
+                        cmp_uuid,
+                        ord_uuid,
+                        ordd_uuid: uuidv4(),
+                        prd_uuid: item.prd_uuid,
+                        ordd_quantity: quantity,
+                        ordd_unitprice: unitPrice,
+                        ordd_subtotal: quantity * unitPrice
+                    });
+                }
+
+                if (newDetails.length === 0) {
+                    throw new Error("El pedido debe contener al menos un producto con cantidad mayor a cero.");
+                }
+
+                newTotalAmount = newDetails.reduce((sum, d) => sum + d.ordd_subtotal, 0);
+
+                // Construir diff detallado de bolsas/cantidades
+                const oldQtyByProd = new Map<string, number>();
+                for (const d of (currentOrder.details || [])) {
+                    oldQtyByProd.set(d.prd_uuid, (oldQtyByProd.get(d.prd_uuid) || 0) + Number(d.ordd_quantity));
+                }
+                const newQtyByProd = new Map<string, number>();
+                for (const d of newDetails) {
+                    newQtyByProd.set(d.prd_uuid, (newQtyByProd.get(d.prd_uuid) || 0) + Number(d.ordd_quantity));
+                }
+                const allProductIds = new Set<string>([...oldQtyByProd.keys(), ...newQtyByProd.keys()]);
+                for (const prdId of allProductIds) {
+                    const prevQty = oldQtyByProd.get(prdId) || 0;
+                    const nextQty = newQtyByProd.get(prdId) || 0;
+                    if (prevQty !== nextQty) {
+                        itemsChanged = true;
+                        const label = productNamesMap.get(prdId) || 'Producto';
+                        if (prevQty === 0) {
+                            itemDiffNotes.push(`${label}: +${nextQty} u.`);
+                        } else if (nextQty === 0) {
+                            itemDiffNotes.push(`${label}: ${prevQty} → 0 u. (quitado)`);
+                        } else {
+                            itemDiffNotes.push(`${label}: ${prevQty} → ${nextQty} u.`);
+                        }
+                    }
+                }
+            }
+
+            const effectiveDetails = newDetails || currentOrder.details || [];
+
+            // 2. De Pendiente a Entregado: Descontar stock con las cantidades FINALES (solo si el modo es ON_DELIVERY)
             if (!wasDelivered && willBeDelivered && deductionMode === 'ON_DELIVERY') {
-                for (const detail of (currentOrder.details || [])) {
+                for (const detail of effectiveDetails) {
                     await this.stockMovementUseCase.registerMovement({
                         cmp_uuid,
                         prd_uuid: detail.prd_uuid,
-                        usr_uuid: currentOrder.usr_uuid_seller,
+                        usr_uuid: operatorUuid,
                         stkm_type: 'ORDER_OUT',
                         stkm_quantity: -Math.abs(Number(detail.ordd_quantity)),
                         stkm_referenceuuid: ord_uuid,
-                        stkm_notes: `Salida por entrega de pedido #${ord_uuid}`
+                        stkm_notes: `Salida por entrega de pedido ${orderRef}`
                     }, { transaction });
                 }
             }
 
-            // 2. De Entregado a Cancelado: Reingresar stock al inventario (solo si fue descontado por ON_DELIVERY)
+            // 2.1 De Entregado a Cancelado: Reingresar stock al inventario (solo si fue descontado por ON_DELIVERY)
             if (wasDelivered && targetStatus === 'CANCELADO' && deductionMode === 'ON_DELIVERY') {
                 for (const detail of (currentOrder.details || [])) {
                     await this.stockMovementUseCase.registerMovement({
                         cmp_uuid,
                         prd_uuid: detail.prd_uuid,
-                        usr_uuid: currentOrder.usr_uuid_seller,
+                        usr_uuid: operatorUuid,
                         stkm_type: 'ORDER_CANCEL_IN',
                         stkm_quantity: Math.abs(Number(detail.ordd_quantity)),
                         stkm_referenceuuid: ord_uuid,
-                        stkm_notes: `Reingreso por cancelación de pedido entregado #${ord_uuid}`
+                        stkm_notes: `Reingreso por cancelación de pedido entregado ${orderRef}`
                     }, { transaction });
                 }
             }
 
-            // 2.1 Reversión de cuenta corriente: Si transiciona a CANCELADO y tuvo impacto en Cta. Cte., asentar reintegro
+            // 2.2 Reversión de cuenta corriente: Si transiciona a CANCELADO y tuvo impacto en Cta. Cte., asentar reintegro
             if (targetStatus === 'CANCELADO' && currentStatus !== 'CANCELADO' && this.customerMovementUseCase) {
                 const debits = await this.customerMovementUseCase.getMovements(cmp_uuid, currentOrder.cus_uuid, {
                     where: { ord_uuid, cusm_type: 'ORDER_DEBIT' },
@@ -450,62 +549,16 @@ export class OrderUseCase {
                     await this.customerMovementUseCase.registerMovement({
                         cmp_uuid,
                         cus_uuid: currentOrder.cus_uuid,
-                        usr_uuid: currentOrder.usr_uuid_driver || currentOrder.usr_uuid_seller,
+                        usr_uuid: operatorUuid,
                         cusm_type: 'CANCEL_CREDIT',
                         cusm_amount: Number(currentOrder.ord_totalamount),
                         ord_uuid,
-                        cusm_notes: `Crédito por cancelación de pedido en Cta. Cte. #${ord_uuid}`
+                        cusm_notes: `Crédito por cancelación de pedido en Cta. Cte. ${orderRef}`
                     }, { transaction });
                 }
             }
 
-            // Si se suministran nuevos detalles y no estaba entregado, recalcular importes
-            let newDetails: OrderDetailEntity[] | undefined = undefined;
-            let newTotalAmount = currentOrder.ord_totalamount;
-
-            if (data.details && data.details.length > 0) {
-                if (wasDelivered) {
-                    throw new Error("No se pueden modificar los ítems de un pedido que ya fue entregado.");
-                }
-
-                const customer = await this.customerRepository.findCustomerById(cmp_uuid, data.cus_uuid || currentOrder.cus_uuid, { transaction });
-                const customerPriceTier = customer?.prct_uuid;
-
-                newDetails = [];
-                for (const item of data.details) {
-                    const product = await this.productRepository.findProductById(cmp_uuid, item.prd_uuid, { transaction });
-                    if (!product) {
-                        throw new Error(`El producto con ID ${item.prd_uuid} no existe.`);
-                    }
-                    if (!product.prd_active) {
-                        throw new Error(`El producto '${product.prd_name}' está inactivo y no se puede vender.`);
-                    }
-                    if (product.prd_type === 'SUPPLY') {
-                        throw new Error(`El artículo '${product.prd_name}' es un insumo / materia prima y no puede ser vendido en un pedido.`);
-                    }
-
-                    let unitPrice = Number(item.ordd_unitprice);
-                    if (isNaN(unitPrice) || unitPrice <= 0) {
-                        const prices = await this.productRepository.getProductPrices(cmp_uuid, item.prd_uuid, { transaction });
-                        const tierPrice = (prices || []).find(p => p.prct_uuid === customerPriceTier);
-                        unitPrice = tierPrice ? Number(tierPrice.prdprc_price) : 0;
-                    }
-
-                    const quantity = Number(item.ordd_quantity);
-                    newDetails.push({
-                        cmp_uuid,
-                        ord_uuid,
-                        ordd_uuid: item.ordd_uuid || '',
-                        prd_uuid: item.prd_uuid,
-                        ordd_quantity: quantity,
-                        ordd_unitprice: unitPrice,
-                        ordd_subtotal: quantity * unitPrice
-                    });
-                }
-                newTotalAmount = newDetails.reduce((sum, d) => sum + d.ordd_subtotal, 0);
-            }
-
-            // 3. Manejo de cuenta corriente: Si transiciona a CUENTA_CORRIENTE, asentar débito
+            // 3. Manejo de cuenta corriente: Si transiciona a CUENTA_CORRIENTE, asentar débito sobre el total final
             let advanceAvailable = 0;
             const orderTotal = Number(newTotalAmount);
 
@@ -517,24 +570,58 @@ export class OrderUseCase {
                 await this.customerMovementUseCase.registerMovement({
                     cmp_uuid,
                     cus_uuid: currentOrder.cus_uuid,
-                    usr_uuid: currentOrder.usr_uuid_driver || currentOrder.usr_uuid_seller,
+                    usr_uuid: operatorUuid,
                     cusm_type: 'ORDER_DEBIT',
                     cusm_amount: orderTotal,
                     ord_uuid,
-                    cusm_notes: `Débito en Cta. Cte. por entrega de pedido #${ord_uuid}`
+                    cusm_notes: `Débito en Cta. Cte. por entrega de pedido ${orderRef}`
                 }, { transaction });
             }
 
-            // 4. Registro de auditoría de cambio de estado
-            if (currentStatus !== targetStatus && this.orderHistoryUseCase) {
-                const operatorUuid = data.usr_uuid_operator || data.usr_uuid_driver || currentOrder.usr_uuid_driver || currentOrder.usr_uuid_seller;
+            // 4. Evaluar cambios de fecha programada, estado y motivo para histórico y auditoría
+            const normalizedScheduledDate = this.normalizeScheduledDate(data.ord_scheduleddate);
+            const prevScheduledDate = currentOrder.ord_scheduleddate ?? null;
+            const nextScheduledDate = normalizedScheduledDate !== undefined ? normalizedScheduledDate : prevScheduledDate;
+            const scheduledDateChanged = normalizedScheduledDate !== undefined && nextScheduledDate !== prevScheduledDate;
+            const statusChanged = currentStatus !== targetStatus;
+            const reasonText = data.change_reason?.trim() || null;
+
+            const auditSummaryParts: string[] = [];
+            if (itemsChanged) {
+                const prevTotal = Number(currentOrder.ord_totalamount) || 0;
+                auditSummaryParts.push(`Bolsas modificadas (${itemDiffNotes.join(', ')}). Total: $${prevTotal} → $${newTotalAmount}`);
+            }
+            if (scheduledDateChanged) {
+                auditSummaryParts.push(`Fecha entrega reprogramada: ${prevScheduledDate || 'sin fecha'} → ${nextScheduledDate || 'sin fecha'}`);
+            }
+            if (statusChanged) {
+                if (targetStatus === 'CANCELADO') {
+                    auditSummaryParts.push('Cancelación de pedido');
+                } else if (targetStatus === 'CUENTA_CORRIENTE') {
+                    auditSummaryParts.push(`Entrega en Cuenta Corriente ($${newTotalAmount})`);
+                } else if (targetStatus === 'PAGADO') {
+                    auditSummaryParts.push(`Entrega cobrada - PAGADO ($${newTotalAmount})`);
+                } else if (targetStatus === 'ENTREGADO_DEBE') {
+                    auditSummaryParts.push(`Entregado con saldo pendiente - DEBE ($${newTotalAmount})`);
+                } else {
+                    auditSummaryParts.push(`Cambio de estado a ${targetStatus}`);
+                }
+            }
+            if (reasonText) {
+                auditSummaryParts.push(`Motivo: ${reasonText}`);
+            }
+
+            const shouldRecordHistory = statusChanged || itemsChanged || scheduledDateChanged || Boolean(reasonText);
+
+            if (shouldRecordHistory && this.orderHistoryUseCase) {
+                const historyNote = auditSummaryParts.join(' | ') || data.ord_notes || `Actualización de pedido ${orderRef}`;
                 await this.orderHistoryUseCase.recordTransition({
                     cmp_uuid,
                     ord_uuid,
                     usr_uuid: operatorUuid,
                     ordh_previousstatus: currentStatus,
                     ordh_newstatus: targetStatus,
-                    ordh_notes: data.ord_notes || (targetStatus === 'CANCELADO' ? 'Cancelación de pedido' : (targetStatus === 'CUENTA_CORRIENTE' ? 'Entrega en Cuenta Corriente' : `Cambio de estado a ${targetStatus}`))
+                    ordh_notes: historyNote
                 }, { transaction });
 
                 // Si transicionó a Cta. Cte. y el cliente disponía de saldo a favor (anticipo), auditar cobertura
@@ -581,7 +668,7 @@ export class OrderUseCase {
             const updatePayload: Partial<OrderEntity> = {
                 cus_uuid: data.cus_uuid,
                 usr_uuid_driver: data.usr_uuid_driver,
-                ord_scheduleddate: this.normalizeScheduledDate(data.ord_scheduleddate),
+                ord_scheduleddate: normalizedScheduledDate,
                 ord_deliverydate: effectiveDeliveryDate,
                 ord_status: targetStatus,
                 ord_totalamount: newTotalAmount,
@@ -594,6 +681,85 @@ export class OrderUseCase {
             const updatedOrder = await this.orderRepository.updateOrder(cmp_uuid, ord_uuid, updatePayload, { transaction });
             if (!updatedOrder) {
                 throw new Error("No se pudo actualizar el pedido.");
+            }
+
+            // 5. Registrar log de auditoría persistente en audl_auditlogs (con snapshot before/after JSONB)
+            const notesChanged = data.ord_notes !== undefined && (data.ord_notes ? data.ord_notes.trim() : null) !== (currentOrder.ord_notes ?? null);
+            const invoiceChanged = data.ord_requiresinvoice !== undefined && Boolean(data.ord_requiresinvoice) !== Boolean(currentOrder.ord_requiresinvoice);
+
+            if ((shouldRecordHistory || notesChanged || invoiceChanged) && this.auditLogUseCase) {
+                let auditAction = 'UPDATE';
+                if (targetStatus === 'CANCELADO' && currentStatus !== 'CANCELADO') {
+                    auditAction = 'CANCEL';
+                } else if (!wasDelivered && willBeDelivered) {
+                    auditAction = itemsChanged ? 'MODIFY_AND_DELIVER' : 'DELIVER_AND_COLLECT';
+                } else if (itemsChanged && scheduledDateChanged) {
+                    auditAction = 'UPDATE_ITEMS_AND_RESCHEDULE';
+                } else if (itemsChanged) {
+                    auditAction = 'UPDATE_ITEMS';
+                } else if (scheduledDateChanged) {
+                    auditAction = 'RESCHEDULE';
+                } else if (statusChanged) {
+                    auditAction = 'UPDATE_STATUS';
+                }
+
+                const buildSnapshot = (
+                    status: string,
+                    scheduledDate: string | null,
+                    totalAmount: number,
+                    paidAmount: number,
+                    requiresInvoice: boolean,
+                    notes: string | null,
+                    details: OrderDetailEntity[]
+                ) => ({
+                    ord_number: currentOrder.ord_number ?? null,
+                    ord_status: status,
+                    ord_scheduleddate: scheduledDate,
+                    ord_totalamount: Number(totalAmount),
+                    ord_paidamount: Number(paidAmount),
+                    ord_requiresinvoice: Boolean(requiresInvoice),
+                    ord_notes: notes,
+                    details: details.map((d) => ({
+                        prd_uuid: d.prd_uuid,
+                        prd_name: productNamesMap.get(d.prd_uuid) || d.product?.prd_name || null,
+                        quantity: Number(d.ordd_quantity),
+                        unitprice: Number(d.ordd_unitprice),
+                        subtotal: Number(d.ordd_subtotal)
+                    }))
+                });
+
+                const summaryText =
+                    auditSummaryParts.length > 0
+                        ? `Pedido ${orderRef}: ${auditSummaryParts.join(' | ')}`
+                        : `Actualización de pedido ${orderRef}`;
+
+                await this.auditLogUseCase.recordAudit({
+                    cmp_uuid,
+                    usr_uuid: operatorUuid,
+                    audl_entity: 'ORDER',
+                    audl_entityuuid: ord_uuid,
+                    audl_action: auditAction,
+                    audl_summary: summaryText,
+                    audl_before: buildSnapshot(
+                        currentStatus,
+                        prevScheduledDate,
+                        Number(currentOrder.ord_totalamount) || 0,
+                        Number(currentOrder.ord_paidamount) || 0,
+                        Boolean(currentOrder.ord_requiresinvoice),
+                        currentOrder.ord_notes ?? null,
+                        currentOrder.details || []
+                    ),
+                    audl_after: buildSnapshot(
+                        targetStatus,
+                        nextScheduledDate,
+                        newTotalAmount,
+                        effectivePaidAmount,
+                        data.ord_requiresinvoice !== undefined ? Boolean(data.ord_requiresinvoice) : Boolean(currentOrder.ord_requiresinvoice),
+                        data.ord_notes !== undefined ? (data.ord_notes ? data.ord_notes.trim() : null) : (currentOrder.ord_notes ?? null),
+                        effectiveDetails
+                    ),
+                    audl_reason: reasonText
+                }, { transaction });
             }
 
             if (shouldCommit) {
