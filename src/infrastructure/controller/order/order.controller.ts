@@ -190,7 +190,7 @@ export class OrderController {
         try {
             const cmp_uuid = (req.params.cmp_uuid || req.body.cmp_uuid || (req as any).tenant?.cmp_uuid) as string;
             const ord_uuid = req.params.ord_uuid;
-            const { cus_uuid, usr_uuid_driver, ord_scheduleddate, ord_deliverydate, ord_status, ord_requiresinvoice, ord_notes, details } = req.body;
+            const { cus_uuid, usr_uuid_driver, ord_scheduleddate, ord_deliverydate, ord_status, ord_requiresinvoice, ord_notes, change_reason, details } = req.body;
 
             if (!cmp_uuid || !ord_uuid) {
                 return res.status(400).json({
@@ -212,6 +212,7 @@ export class OrderController {
                 ord_status,
                 ord_requiresinvoice: ord_requiresinvoice !== undefined ? Boolean(ord_requiresinvoice) : undefined,
                 ord_notes,
+                change_reason,
                 details
             });
 
