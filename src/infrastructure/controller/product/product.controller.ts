@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { ProductUseCase } from "../../../application/product/product-use-case";
 import { getPaginationQuery, paginateDbResult } from "../../services/paginator.service";
+import { getAuthenticatedUserUuid, isAdminOrOwnerInCompany } from "../../utils/company-role.helper";
 import { Op, Sequelize } from "sequelize";
 
 export class ProductController {
@@ -12,6 +13,28 @@ export class ProductController {
         this.deleteCtrl = this.deleteCtrl.bind(this);
         this.getPricesCtrl = this.getPricesCtrl.bind(this);
         this.setPricesCtrl = this.setPricesCtrl.bind(this);
+    }
+
+    private async ensureAdminOrOwner(req: Request, res: Response, cmp_uuid: string): Promise<boolean> {
+        const authenticatedUserUuid = getAuthenticatedUserUuid(req);
+        if (!authenticatedUserUuid) {
+            res.status(401).json({
+                success: false,
+                message: "Usuario no autenticado."
+            });
+            return false;
+        }
+
+        const allowed = await isAdminOrOwnerInCompany(authenticatedUserUuid, cmp_uuid);
+        if (!allowed) {
+            res.status(403).json({
+                success: false,
+                message: "Solo los administradores tienen permiso para gestionar productos y precios."
+            });
+            return false;
+        }
+
+        return true;
     }
 
     public async getAllCtrl(req: Request, res: Response) {
@@ -122,6 +145,8 @@ export class ProductController {
                 });
             }
 
+            if (!(await this.ensureAdminOrOwner(req, res, cmp_uuid))) return;
+
             const product = await this.productUseCase.createProduct({
                 ...req.body,
                 cmp_uuid
@@ -155,6 +180,8 @@ export class ProductController {
                 });
             }
 
+            if (!(await this.ensureAdminOrOwner(req, res, cmp_uuid))) return;
+
             const updated = await this.productUseCase.updateProduct(cmp_uuid, prd_uuid, req.body);
             return res.status(200).json({
                 success: true,
@@ -183,6 +210,8 @@ export class ProductController {
                     error: "Debe proporcionar cmp_uuid y prd_uuid válidos."
                 });
             }
+
+            if (!(await this.ensureAdminOrOwner(req, res, cmp_uuid))) return;
 
             const deleted = await this.productUseCase.deleteProduct(cmp_uuid, prd_uuid);
             return res.status(200).json({
@@ -242,6 +271,8 @@ export class ProductController {
                     error: "Debe proporcionar cmp_uuid, prd_uuid y un arreglo de precios."
                 });
             }
+
+            if (!(await this.ensureAdminOrOwner(req, res, cmp_uuid))) return;
 
             const updatedPrices = await this.productUseCase.setProductPrices(cmp_uuid, prd_uuid, prices);
             return res.status(200).json({
