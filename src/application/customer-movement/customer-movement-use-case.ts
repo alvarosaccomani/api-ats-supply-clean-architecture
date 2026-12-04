@@ -4,8 +4,10 @@ import { CustomerMovementEntity, CustomerMovementType } from "../../domain/custo
 import { CustomerRepository } from "../../domain/customer/customer.repository";
 import { OrderRepository } from "../../domain/order/order.repository";
 import { OrderHistoryUseCase } from "../order-history/order-history-use-case";
+import { AuditLogUseCase } from "../audit-log/audit-log-use-case";
 import { QueryOptions } from "../../domain/common";
 import { TimezoneConverter } from "../../infrastructure/utils/TimezoneConverter";
+import { sequelize } from "../../infrastructure/db/sequelize";
 
 export interface RegisterCustomerMovementDTO {
     cmp_uuid: string;
@@ -24,13 +26,21 @@ export class CustomerMovementUseCase {
         private readonly customerMovementRepository: CustomerMovementRepository,
         private readonly customerRepository: CustomerRepository,
         private readonly orderRepository?: OrderRepository,
-        private readonly orderHistoryUseCase?: OrderHistoryUseCase
+        private readonly orderHistoryUseCase?: OrderHistoryUseCase,
+        private readonly auditLogUseCase?: AuditLogUseCase
     ) {
         this.getMovements = this.getMovements.bind(this);
         this.getMovementsAndCount = this.getMovementsAndCount.bind(this);
         this.getDetailMovement = this.getDetailMovement.bind(this);
         this.registerMovement = this.registerMovement.bind(this);
         this.getCustomerBalance = this.getCustomerBalance.bind(this);
+        this.deleteMovement = this.deleteMovement.bind(this);
+    }
+
+    private createHttpError(message: string, statusCode: number): Error & { statusCode: number } {
+        const error = new Error(message) as Error & { statusCode: number };
+        error.statusCode = statusCode;
+        return error;
     }
 
     private formatMovement(movement: CustomerMovementEntity) {
@@ -296,6 +306,106 @@ export class CustomerMovementUseCase {
             };
         } catch (error: any) {
             console.error("Error en getCustomerBalance (customer movement use case):", error.message);
+            throw error;
+        }
+    }
+
+    public async deleteMovement(
+        cmp_uuid: string,
+        cusm_uuid: string,
+        usr_uuid_operator: string,
+        reason: string,
+        options?: QueryOptions
+    ) {
+        if (!cmp_uuid || !cusm_uuid || !usr_uuid_operator) {
+            throw this.createHttpError("Debe proporcionar cmp_uuid, cusm_uuid y usuario operador válidos.", 400);
+        }
+
+        const trimmedReason = (reason ?? '').trim();
+        if (trimmedReason.length < 3) {
+            throw this.createHttpError("Debe indicar un motivo de al menos 3 caracteres para eliminar el movimiento de cuenta corriente.", 400);
+        }
+
+        const transaction = options?.transaction || await sequelize.transaction();
+        const shouldCommit = !options?.transaction;
+
+        try {
+            const movement = await this.customerMovementRepository.findMovementById(cmp_uuid, cusm_uuid, { transaction });
+            if (!movement) {
+                throw this.createHttpError(`No se encontró el movimiento de cuenta corriente con ID: ${cusm_uuid}`, 404);
+            }
+
+            if (movement.cusm_type === 'ORDER_DEBIT' || movement.cusm_type === 'CANCEL_CREDIT') {
+                throw this.createHttpError(
+                    "No se pueden eliminar movimientos generados automáticamente por pedidos. Modifica o cancela el pedido correspondiente.",
+                    400
+                );
+            }
+
+            const customer = await this.customerRepository.findCustomerById(cmp_uuid, movement.cus_uuid, { transaction });
+            if (!customer) {
+                throw this.createHttpError(`El cliente con ID ${movement.cus_uuid} no existe en la empresa.`, 404);
+            }
+
+            const rawAmount = Math.abs(Number(movement.cusm_amount) || 0);
+            const delta = movement.cusm_type === 'ADJUSTMENT_DEBIT' ? rawAmount : -rawAmount;
+            const previousBalance = Number(customer.cus_currentbalance) || 0;
+            const revertedBalance = Number((previousBalance - delta).toFixed(2));
+
+            await this.customerRepository.updateCustomerBalance(cmp_uuid, movement.cus_uuid, revertedBalance, { transaction });
+
+            if (movement.cusm_type === 'PAYMENT_CREDIT' && movement.ord_uuid && this.orderRepository) {
+                const linkedOrder = await this.orderRepository.findOrderById(cmp_uuid, movement.ord_uuid, { transaction });
+                if (linkedOrder) {
+                    const nextPaid = Number(Math.max(0, (Number(linkedOrder.ord_paidamount) || 0) - rawAmount).toFixed(2));
+                    const orderUpdate: { ord_paidamount: number; ord_status?: 'CUENTA_CORRIENTE' } = {
+                        ord_paidamount: nextPaid
+                    };
+                    if (linkedOrder.ord_status === 'PAGADO' && nextPaid < Number(linkedOrder.ord_totalamount || 0)) {
+                        orderUpdate.ord_status = 'CUENTA_CORRIENTE';
+                    }
+                    await this.orderRepository.updateOrder(cmp_uuid, movement.ord_uuid, orderUpdate, { transaction });
+                }
+            }
+
+            await this.customerMovementRepository.deleteMovement(cmp_uuid, cusm_uuid, { transaction });
+
+            if (this.auditLogUseCase) {
+                await this.auditLogUseCase.recordAudit({
+                    cmp_uuid,
+                    usr_uuid: usr_uuid_operator,
+                    audl_entity: 'CUSTOMER_MOVEMENT',
+                    audl_entityuuid: cusm_uuid,
+                    audl_action: 'DELETE',
+                    audl_summary: `Movimiento de cuenta corriente eliminado (${movement.cusm_type}, $${rawAmount}) — ${customer.cus_name || movement.cus_uuid}. Saldo revertido de $${previousBalance} a $${revertedBalance}.`,
+                    audl_before: {
+                        movement,
+                        cus_currentbalance: previousBalance
+                    },
+                    audl_after: {
+                        deleted: true,
+                        cus_uuid: movement.cus_uuid,
+                        cus_currentbalance: revertedBalance
+                    },
+                    audl_reason: trimmedReason
+                }, { transaction });
+            }
+
+            if (shouldCommit) {
+                await transaction.commit();
+            }
+
+            return {
+                deletedMovement: this.formatMovement(movement),
+                cus_uuid: movement.cus_uuid,
+                previousBalance,
+                revertedBalance
+            };
+        } catch (error: any) {
+            if (shouldCommit) {
+                await transaction.rollback();
+            }
+            console.error("Error en deleteMovement (customer movement use case):", error.message);
             throw error;
         }
     }
