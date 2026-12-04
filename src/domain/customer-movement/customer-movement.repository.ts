@@ -7,4 +7,5 @@ export interface CustomerMovementRepository {
     findMovementById(cmp_uuid: string, cusm_uuid: string, options?: QueryOptions): Promise<CustomerMovementEntity | null>;
     createMovement(movement: CustomerMovementCreateInput, options?: QueryOptions): Promise<CustomerMovementEntity | null>;
     getLastMovementByCustomer(cmp_uuid: string, cus_uuid: string, options?: QueryOptions): Promise<CustomerMovementEntity | null>;
+    deleteMovement(cmp_uuid: string, cusm_uuid: string, options?: QueryOptions): Promise<number>;
 }
