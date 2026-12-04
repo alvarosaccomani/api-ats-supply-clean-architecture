@@ -3,7 +3,9 @@ import { SequelizeCustomerMovementRepository } from "../../repository/customer-m
 import { SequelizeCustomerRepository } from "../../repository/customer/sequelize-customer.repository";
 import { SequelizeOrderRepository } from "../../repository/order/sequelize-order.repository";
 import { SequelizeOrderHistoryRepository } from "../../repository/order-history/sequelize-order-history.repository";
+import { SequelizeAuditLogRepository } from "../../repository/audit-log/sequelize-audit-log.repository";
 import { OrderHistoryUseCase } from "../../../application/order-history/order-history-use-case";
+import { AuditLogUseCase } from "../../../application/audit-log/audit-log-use-case";
 import { CustomerMovementUseCase } from "../../../application/customer-movement/customer-movement-use-case";
 import { CustomerMovementController } from "../../controller/customer-movement/customer-movement.controller";
 import { authMiddleware, tenantMiddleware } from "../../middlewares";
@@ -14,8 +16,10 @@ function configureCustomerMovementRoutes(app: Express, socketAdapter?: SocketAda
     const customerRepository = new SequelizeCustomerRepository();
     const orderRepository = new SequelizeOrderRepository();
     const orderHistoryRepository = new SequelizeOrderHistoryRepository();
+    const auditLogRepository = new SequelizeAuditLogRepository();
     const orderHistoryUseCase = new OrderHistoryUseCase(orderHistoryRepository);
-    const useCase = new CustomerMovementUseCase(customerMovementRepository, customerRepository, orderRepository, orderHistoryUseCase);
+    const auditLogUseCase = new AuditLogUseCase(auditLogRepository);
+    const useCase = new CustomerMovementUseCase(customerMovementRepository, customerRepository, orderRepository, orderHistoryUseCase, auditLogUseCase);
     const controller = new CustomerMovementController(useCase);
 
     const basePrefix = process.env.BASE_URL_API || 'api';
@@ -63,6 +67,17 @@ function configureCustomerMovementRoutes(app: Express, socketAdapter?: SocketAda
      *       - bearerAuth: []
      */
     app.post(`/${basePrefix}/customer-movement`, authMiddleware, tenantMiddleware, controller.insertCtrl);
+
+    /**
+     * @swagger
+     * /api/customer-movement/{cmp_uuid}/{cusm_uuid}:
+     *   delete:
+     *     summary: Eliminar un movimiento de cuenta corriente revirtiendo el saldo del cliente y registrando auditoría (solo administradores)
+     *     tags: [CustomerMovements]
+     *     security:
+     *       - bearerAuth: []
+     */
+    app.delete(`/${basePrefix}/customer-movement/:cmp_uuid/:cusm_uuid`, authMiddleware, tenantMiddleware, controller.deleteCtrl);
 }
 
 export default configureCustomerMovementRoutes;
