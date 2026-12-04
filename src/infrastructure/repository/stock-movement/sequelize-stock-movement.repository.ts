@@ -143,4 +143,16 @@ export class SequelizeStockMovementRepository implements StockMovementRepository
             throw error;
         }
     }
+
+    async deleteMovement(cmp_uuid: string, stkm_uuid: string, options?: QueryOptions): Promise<number> {
+        try {
+            return await SequelizeStockMovement.destroy({
+                where: { cmp_uuid, stkm_uuid },
+                transaction: options?.transaction
+            });
+        } catch (error: any) {
+            console.error("Error en deleteMovement (repository):", error.message);
+            throw error;
+        }
+    }
 }
