@@ -1,16 +1,55 @@
 import { Request, Response } from "express";
 import { OrderUseCase } from "../../../application/order/order-use-case";
 import { getPaginationQuery, paginateDbResult } from "../../services/paginator.service";
+import { SequelizeUserRolCompany } from "../../model/user-rol-company/user-rol-company.model";
+import { SequelizeRol } from "../../model/rol/rol.model";
 import { Op } from "sequelize";
 
 export class OrderController {
+    private readonly driverOnlyRoles = new Set(['DRIVER', 'CHOFER', 'REPARTIDOR']);
+    private readonly globalAdminRoles = ['superadmin', 'sysadmin', 'root', 'admin', 'SYSADMIN', 'SUPERADMIN', 'ADMIN'];
+
     constructor(private readonly orderUseCase: OrderUseCase) {
         this.getAllCtrl = this.getAllCtrl.bind(this);
         this.getCtrl = this.getCtrl.bind(this);
         this.insertCtrl = this.insertCtrl.bind(this);
         this.updateCtrl = this.updateCtrl.bind(this);
         this.assignDriverCtrl = this.assignDriverCtrl.bind(this);
+        this.claimOrderCtrl = this.claimOrderCtrl.bind(this);
+        this.releaseOrderCtrl = this.releaseOrderCtrl.bind(this);
         this.deleteCtrl = this.deleteCtrl.bind(this);
+    }
+
+    private async isDriverOnlyUserInCompany(usr_uuid: string, cmp_uuid: string): Promise<boolean> {
+        const assignments = await SequelizeUserRolCompany.findAll({
+            where: { usr_uuid, cmp_uuid },
+            include: [{ model: SequelizeRol, as: 'rol' }]
+        });
+
+        const roleNames = assignments
+            .map((entry: any) => entry?.rol?.rol_name || entry?.rol?.dataValues?.rol_name)
+            .filter((name: unknown): name is string => typeof name === 'string' && name.trim().length > 0)
+            .map((name: string) => name.trim().toUpperCase());
+
+        if (roleNames.length === 0) {
+            return false;
+        }
+
+        const onlyDriverRoles = roleNames.every((name) => this.driverOnlyRoles.has(name));
+        if (!onlyDriverRoles) {
+            return false;
+        }
+
+        const globalAdmin = await SequelizeUserRolCompany.findOne({
+            where: { usr_uuid },
+            include: [{
+                model: SequelizeRol,
+                as: 'rol',
+                where: { rol_name: this.globalAdminRoles }
+            }]
+        });
+
+        return !globalAdmin;
     }
 
     public async getAllCtrl(req: Request, res: Response) {
@@ -235,6 +274,15 @@ export class OrderController {
         try {
             const cmp_uuid = (req.body.cmp_uuid || (req as any).tenant?.cmp_uuid) as string;
             const { ord_uuids, usr_uuid_driver } = req.body;
+            const usr_uuid_operator = ((req as any).user?.sub || (req as any).user?.usr_uuid) as string | undefined;
+
+            if (!usr_uuid_operator) {
+                return res.status(401).json({
+                    success: false,
+                    message: "Usuario no autenticado.",
+                    error: "No se pudo identificar el usuario autenticado."
+                });
+            }
 
             if (!cmp_uuid || !ord_uuids || !Array.isArray(ord_uuids) || ord_uuids.length === 0) {
                 return res.status(400).json({
@@ -243,10 +291,19 @@ export class OrderController {
                 });
             }
 
+            const isDriverOnly = await this.isDriverOnlyUserInCompany(usr_uuid_operator, cmp_uuid);
+            if (isDriverOnly) {
+                return res.status(403).json({
+                    success: false,
+                    message: "No tiene permisos para asignar choferes manualmente. Utilice las acciones de tomar o liberar pedido."
+                });
+            }
+
             const updatedOrders = [];
             for (const ord_uuid of ord_uuids) {
                 const updated = await this.orderUseCase.updateOrder(cmp_uuid, ord_uuid, {
-                    usr_uuid_driver: usr_uuid_driver ?? null
+                    usr_uuid_driver: usr_uuid_driver ?? null,
+                    usr_uuid_operator
                 });
                 updatedOrders.push(updated);
             }
@@ -261,6 +318,84 @@ export class OrderController {
             return res.status(400).json({
                 success: false,
                 message: "Error al asignar chofer a los pedidos.",
+                error: error.message
+            });
+        }
+    }
+
+    public async claimOrderCtrl(req: Request, res: Response) {
+        try {
+            const cmp_uuid = req.params.cmp_uuid as string;
+            const ord_uuid = req.params.ord_uuid as string;
+            const usr_uuid_driver = ((req as any).user?.sub || (req as any).user?.usr_uuid) as string | undefined;
+
+            if (!cmp_uuid || !ord_uuid) {
+                return res.status(400).json({
+                    success: false,
+                    message: "No se pudo asignar el pedido.",
+                    error: "Debe proporcionar cmp_uuid y ord_uuid."
+                });
+            }
+
+            if (!usr_uuid_driver) {
+                return res.status(401).json({
+                    success: false,
+                    message: "Usuario no autenticado.",
+                    error: "No se pudo identificar el chofer autenticado."
+                });
+            }
+
+            const data = await this.orderUseCase.claimOrder(cmp_uuid, ord_uuid, usr_uuid_driver);
+            return res.status(200).json({
+                success: true,
+                message: "Pedido asignado correctamente",
+                data
+            });
+        } catch (error: any) {
+            const statusCode = typeof error?.statusCode === 'number' ? error.statusCode : 500;
+            console.error("Error en claimOrderCtrl (order controller):", error.message);
+            return res.status(statusCode).json({
+                success: false,
+                message: error.message || "No se pudo asignar el pedido.",
+                error: error.message
+            });
+        }
+    }
+
+    public async releaseOrderCtrl(req: Request, res: Response) {
+        try {
+            const cmp_uuid = req.params.cmp_uuid as string;
+            const ord_uuid = req.params.ord_uuid as string;
+            const usr_uuid_driver = ((req as any).user?.sub || (req as any).user?.usr_uuid) as string | undefined;
+
+            if (!cmp_uuid || !ord_uuid) {
+                return res.status(400).json({
+                    success: false,
+                    message: "No se pudo liberar el pedido.",
+                    error: "Debe proporcionar cmp_uuid y ord_uuid."
+                });
+            }
+
+            if (!usr_uuid_driver) {
+                return res.status(401).json({
+                    success: false,
+                    message: "Usuario no autenticado.",
+                    error: "No se pudo identificar el chofer autenticado."
+                });
+            }
+
+            const data = await this.orderUseCase.releaseOrder(cmp_uuid, ord_uuid, usr_uuid_driver);
+            return res.status(200).json({
+                success: true,
+                message: "Pedido liberado correctamente",
+                data
+            });
+        } catch (error: any) {
+            const statusCode = typeof error?.statusCode === 'number' ? error.statusCode : 500;
+            console.error("Error en releaseOrderCtrl (order controller):", error.message);
+            return res.status(statusCode).json({
+                success: false,
+                message: error.message || "No se pudo liberar el pedido.",
                 error: error.message
             });
         }
