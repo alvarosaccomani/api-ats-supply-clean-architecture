@@ -1,3 +1,4 @@
+import { Op } from "sequelize";
 import { OrderEntity } from "../../../domain/order/order.entity";
 import { OrderDetailEntity } from "../../../domain/order/order-detail.entity";
 import { OrderRepository } from "../../../domain/order/order.repository";
@@ -262,6 +263,70 @@ export class SequelizeOrderRepository implements OrderRepository {
             return existing;
         } catch (error: any) {
             console.error("Error en deleteOrder (repository):", error.message);
+            throw error;
+        }
+    }
+
+    async claimOrderIfUnassigned(
+        cmp_uuid: string,
+        ord_uuid: string,
+        usr_uuid_driver: string,
+        nonClaimableStatuses: string[],
+        options?: QueryOptions
+    ): Promise<number> {
+        try {
+            const whereClause: any = {
+                cmp_uuid,
+                ord_uuid,
+                usr_uuid_driver: { [Op.is]: null }
+            };
+            if (nonClaimableStatuses && nonClaimableStatuses.length > 0) {
+                whereClause.ord_status = { [Op.notIn]: nonClaimableStatuses };
+            }
+
+            const [affectedCount] = await SequelizeOrder.update(
+                { usr_uuid_driver },
+                {
+                    where: whereClause,
+                    transaction: options?.transaction
+                }
+            );
+
+            return affectedCount;
+        } catch (error: any) {
+            console.error("Error en claimOrderIfUnassigned (repository):", error.message);
+            throw error;
+        }
+    }
+
+    async releaseOrderByDriver(
+        cmp_uuid: string,
+        ord_uuid: string,
+        usr_uuid_driver: string,
+        nonReleasableStatuses: string[],
+        options?: QueryOptions
+    ): Promise<number> {
+        try {
+            const whereClause: any = {
+                cmp_uuid,
+                ord_uuid,
+                usr_uuid_driver
+            };
+            if (nonReleasableStatuses && nonReleasableStatuses.length > 0) {
+                whereClause.ord_status = { [Op.notIn]: nonReleasableStatuses };
+            }
+
+            const [affectedCount] = await SequelizeOrder.update(
+                { usr_uuid_driver: null },
+                {
+                    where: whereClause,
+                    transaction: options?.transaction
+                }
+            );
+
+            return affectedCount;
+        } catch (error: any) {
+            console.error("Error en releaseOrderByDriver (repository):", error.message);
             throw error;
         }
     }
