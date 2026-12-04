@@ -81,6 +81,28 @@ function configureOrderRoutes(app: Express, socketAdapter?: SocketAdapter) {
 
     /**
      * @swagger
+     * /api/order/{cmp_uuid}/{ord_uuid}/claim:
+     *   put:
+     *     summary: Auto-asignar un pedido sin chofer al chofer autenticado
+     *     tags: [Orders]
+     *     security:
+     *       - bearerAuth: []
+     */
+    app.put(`/${basePrefix}/order/:cmp_uuid/:ord_uuid/claim`, authMiddleware, tenantMiddleware, controller.claimOrderCtrl);
+
+    /**
+     * @swagger
+     * /api/order/{cmp_uuid}/{ord_uuid}/release:
+     *   put:
+     *     summary: Liberar un pedido asignado al chofer autenticado
+     *     tags: [Orders]
+     *     security:
+     *       - bearerAuth: []
+     */
+    app.put(`/${basePrefix}/order/:cmp_uuid/:ord_uuid/release`, authMiddleware, tenantMiddleware, controller.releaseOrderCtrl);
+
+    /**
+     * @swagger
      * /api/order/{cmp_uuid}/{ord_uuid}:
      *   put:
      *     summary: Actualizar datos, estado o ítems de un pedido
