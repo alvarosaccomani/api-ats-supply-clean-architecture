@@ -1,14 +1,14 @@
 import { Request, Response } from "express";
 import { OrderUseCase } from "../../../application/order/order-use-case";
 import { getPaginationQuery, paginateDbResult } from "../../services/paginator.service";
-import { SequelizeUserRolCompany } from "../../model/user-rol-company/user-rol-company.model";
-import { SequelizeRol } from "../../model/rol/rol.model";
+import {
+    getAuthenticatedUserUuid,
+    isDriverOnlyUserInCompany,
+    isSellerOnlyUserInCompany
+} from "../../utils/company-role.helper";
 import { Op } from "sequelize";
 
 export class OrderController {
-    private readonly driverOnlyRoles = new Set(['DRIVER', 'CHOFER', 'REPARTIDOR']);
-    private readonly globalAdminRoles = ['superadmin', 'sysadmin', 'root', 'admin', 'SYSADMIN', 'SUPERADMIN', 'ADMIN'];
-
     constructor(private readonly orderUseCase: OrderUseCase) {
         this.getAllCtrl = this.getAllCtrl.bind(this);
         this.getCtrl = this.getCtrl.bind(this);
@@ -18,38 +18,6 @@ export class OrderController {
         this.claimOrderCtrl = this.claimOrderCtrl.bind(this);
         this.releaseOrderCtrl = this.releaseOrderCtrl.bind(this);
         this.deleteCtrl = this.deleteCtrl.bind(this);
-    }
-
-    private async isDriverOnlyUserInCompany(usr_uuid: string, cmp_uuid: string): Promise<boolean> {
-        const assignments = await SequelizeUserRolCompany.findAll({
-            where: { usr_uuid, cmp_uuid },
-            include: [{ model: SequelizeRol, as: 'rol' }]
-        });
-
-        const roleNames = assignments
-            .map((entry: any) => entry?.rol?.rol_name || entry?.rol?.dataValues?.rol_name)
-            .filter((name: unknown): name is string => typeof name === 'string' && name.trim().length > 0)
-            .map((name: string) => name.trim().toUpperCase());
-
-        if (roleNames.length === 0) {
-            return false;
-        }
-
-        const onlyDriverRoles = roleNames.every((name) => this.driverOnlyRoles.has(name));
-        if (!onlyDriverRoles) {
-            return false;
-        }
-
-        const globalAdmin = await SequelizeUserRolCompany.findOne({
-            where: { usr_uuid },
-            include: [{
-                model: SequelizeRol,
-                as: 'rol',
-                where: { rol_name: this.globalAdminRoles }
-            }]
-        });
-
-        return !globalAdmin;
     }
 
     public async getAllCtrl(req: Request, res: Response) {
@@ -86,6 +54,10 @@ export class OrderController {
             }
             if (usr_uuid_seller) {
                 where.usr_uuid_seller = usr_uuid_seller;
+            }
+            const authenticatedUserUuid = getAuthenticatedUserUuid(req);
+            if (authenticatedUserUuid && await isSellerOnlyUserInCompany(authenticatedUserUuid, cmp_uuid)) {
+                where.usr_uuid_seller = authenticatedUserUuid;
             }
             if (usr_uuid_driver) {
                 where.usr_uuid_driver = usr_uuid_driver;
@@ -167,6 +139,14 @@ export class OrderController {
             }
 
             const order = await this.orderUseCase.getDetailOrder(cmp_uuid, ord_uuid);
+            const authenticatedUserUuid = getAuthenticatedUserUuid(req);
+            if (authenticatedUserUuid && await isSellerOnlyUserInCompany(authenticatedUserUuid, cmp_uuid) && order.usr_uuid_seller !== authenticatedUserUuid) {
+                return res.status(403).json({
+                    success: false,
+                    message: "No tienes permiso para ver pedidos de otros vendedores."
+                });
+            }
+
             return res.status(200).json({
                 success: true,
                 message: "Pedido retornado.",
@@ -185,7 +165,6 @@ export class OrderController {
     public async insertCtrl(req: Request, res: Response) {
         try {
             const cmp_uuid = (req.params.cmp_uuid || req.body.cmp_uuid || (req as any).tenant?.cmp_uuid) as string;
-            const usr_uuid_seller = req.body.usr_uuid_seller || (req as any).user?.usr_uuid;
             const { cus_uuid, usr_uuid_driver, ord_orderdate, ord_scheduleddate, ord_deliverydate, ord_status, ord_requiresinvoice, ord_notes, details } = req.body;
 
             if (!cmp_uuid) {
@@ -196,6 +175,17 @@ export class OrderController {
                 });
             }
 
+            const authenticatedUserUuid = getAuthenticatedUserUuid(req);
+            const sellerOnly = authenticatedUserUuid
+                ? await isSellerOnlyUserInCompany(authenticatedUserUuid, cmp_uuid)
+                : false;
+
+            const usr_uuid_seller = sellerOnly
+                ? authenticatedUserUuid!
+                : (req.body.usr_uuid_seller || authenticatedUserUuid || undefined);
+            const effectiveOrderStatus = sellerOnly ? 'PENDIENTE_DE_ENTREGA' : ord_status;
+            const effectiveDeliveryDate = sellerOnly ? null : ord_deliverydate;
+
             const order = await this.orderUseCase.createOrder({
                 cmp_uuid,
                 cus_uuid,
@@ -203,8 +193,8 @@ export class OrderController {
                 usr_uuid_driver,
                 ord_orderdate,
                 ord_scheduleddate,
-                ord_deliverydate,
-                ord_status,
+                ord_deliverydate: effectiveDeliveryDate,
+                ord_status: effectiveOrderStatus,
                 ord_requiresinvoice: ord_requiresinvoice !== undefined ? Boolean(ord_requiresinvoice) : undefined,
                 ord_notes,
                 details: details || []
@@ -239,8 +229,15 @@ export class OrderController {
                 });
             }
 
-            const user = (req as any).user;
-            const usr_uuid_operator = user?.sub || user?.usr_uuid;
+            const authenticatedUserUuid = getAuthenticatedUserUuid(req);
+            if (authenticatedUserUuid && await isSellerOnlyUserInCompany(authenticatedUserUuid, cmp_uuid)) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Los vendedores no tienen permiso para cobrar o modificar pedidos."
+                });
+            }
+
+            const usr_uuid_operator = authenticatedUserUuid || undefined;
 
             const updated = await this.orderUseCase.updateOrder(cmp_uuid, ord_uuid, {
                 cus_uuid,
@@ -274,7 +271,7 @@ export class OrderController {
         try {
             const cmp_uuid = (req.body.cmp_uuid || (req as any).tenant?.cmp_uuid) as string;
             const { ord_uuids, usr_uuid_driver } = req.body;
-            const usr_uuid_operator = ((req as any).user?.sub || (req as any).user?.usr_uuid) as string | undefined;
+            const usr_uuid_operator = getAuthenticatedUserUuid(req);
 
             if (!usr_uuid_operator) {
                 return res.status(401).json({
@@ -291,7 +288,7 @@ export class OrderController {
                 });
             }
 
-            const isDriverOnly = await this.isDriverOnlyUserInCompany(usr_uuid_operator, cmp_uuid);
+            const isDriverOnly = await isDriverOnlyUserInCompany(usr_uuid_operator, cmp_uuid);
             if (isDriverOnly) {
                 return res.status(403).json({
                     success: false,
@@ -411,6 +408,14 @@ export class OrderController {
                     success: false,
                     message: "No se pudo eliminar el pedido.",
                     error: "Debe proporcionar cmp_uuid y ord_uuid."
+                });
+            }
+
+            const authenticatedUserUuid = getAuthenticatedUserUuid(req);
+            if (authenticatedUserUuid && await isSellerOnlyUserInCompany(authenticatedUserUuid, cmp_uuid)) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Los vendedores no tienen permiso para eliminar pedidos."
                 });
             }
 
