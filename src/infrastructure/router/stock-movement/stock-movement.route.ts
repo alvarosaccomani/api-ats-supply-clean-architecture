@@ -1,6 +1,8 @@
 import { Express } from "express";
 import { SequelizeStockMovementRepository } from "../../repository/stock-movement/sequelize-stock-movement.repository";
 import { SequelizeProductRepository } from "../../repository/product/sequelize-product.repository";
+import { SequelizeAuditLogRepository } from "../../repository/audit-log/sequelize-audit-log.repository";
+import { AuditLogUseCase } from "../../../application/audit-log/audit-log-use-case";
 import { StockMovementUseCase } from "../../../application/stock-movement/stock-movement-use-case";
 import { StockMovementController } from "../../controller/stock-movement/stock-movement.controller";
 import { authMiddleware, tenantMiddleware } from "../../middlewares";
@@ -9,7 +11,9 @@ import SocketAdapter from "../../services/socketAdapter";
 function configureStockMovementRoutes(app: Express, socketAdapter?: SocketAdapter) {
     const stockMovementRepository = new SequelizeStockMovementRepository();
     const productRepository = new SequelizeProductRepository();
-    const useCase = new StockMovementUseCase(stockMovementRepository, productRepository);
+    const auditLogRepository = new SequelizeAuditLogRepository();
+    const auditLogUseCase = new AuditLogUseCase(auditLogRepository);
+    const useCase = new StockMovementUseCase(stockMovementRepository, productRepository, auditLogUseCase);
     const controller = new StockMovementController(useCase);
 
     const basePrefix = process.env.BASE_URL_API || 'api';
@@ -68,6 +72,17 @@ function configureStockMovementRoutes(app: Express, socketAdapter?: SocketAdapte
      *       - bearerAuth: []
      */
     app.post(`/${basePrefix}/delivery/dispatch-load`, authMiddleware, tenantMiddleware, controller.dispatchLoadCtrl);
+
+    /**
+     * @swagger
+     * /api/stock-movement/{cmp_uuid}/{stkm_uuid}:
+     *   delete:
+     *     summary: Eliminar un movimiento de stock revirtiendo el balance del producto y registrando auditoría (solo administradores)
+     *     tags: [Stock Movements]
+     *     security:
+     *       - bearerAuth: []
+     */
+    app.delete(`/${basePrefix}/stock-movement/:cmp_uuid/:stkm_uuid`, authMiddleware, tenantMiddleware, controller.deleteCtrl);
 
     /**
      * @swagger
