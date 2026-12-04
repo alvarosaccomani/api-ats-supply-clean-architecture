@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from "uuid";
-import { OrderRepository } from "../../domain/order/order.repository";
+import { DriverAssignmentMode, OrderRepository } from "../../domain/order/order.repository";
 import { OrderValue } from "../../domain/order/order.value";
 import { OrderEntity, OrderCreateInput, OrderUpdateData, OrderStatus } from "../../domain/order/order.entity";
 import { OrderDetailEntity } from "../../domain/order/order-detail.entity";
@@ -31,6 +31,22 @@ export class OrderUseCase {
         this.createOrder = this.createOrder.bind(this);
         this.updateOrder = this.updateOrder.bind(this);
         this.deleteOrder = this.deleteOrder.bind(this);
+        this.getDriverAssignmentMode = this.getDriverAssignmentMode.bind(this);
+        this.claimOrder = this.claimOrder.bind(this);
+        this.releaseOrder = this.releaseOrder.bind(this);
+    }
+
+    private readonly nonClaimableStatuses: OrderStatus[] = [
+        'ENTREGADO_DEBE',
+        'PAGADO',
+        'CUENTA_CORRIENTE',
+        'CANCELADO'
+    ];
+
+    private createHttpError(message: string, statusCode: number): Error & { statusCode: number } {
+        const error = new Error(message) as Error & { statusCode: number };
+        error.statusCode = statusCode;
+        return error;
     }
 
     private formatOrderRef(order: { ord_number?: number | null; ord_uuid: string }): string {
@@ -144,6 +160,22 @@ export class OrderUseCase {
             return 'ON_DELIVERY';
         } catch {
             return 'ON_DELIVERY';
+        }
+    }
+
+    public async getDriverAssignmentMode(cmp_uuid: string, options?: QueryOptions): Promise<DriverAssignmentMode> {
+        if (!this.companySettingRepository) {
+            return 'ADMIN_ONLY';
+        }
+        try {
+            const setting = await this.companySettingRepository.findCompanySettingByKey(cmp_uuid, 'DRIVER_ASSIGNMENT_MODE', null, options);
+            const normalized = setting?.cmps_value?.trim().toUpperCase();
+            if (normalized === 'ADMIN_ONLY' || normalized === 'DRIVER_SELF_CLAIM' || normalized === 'BOTH') {
+                return normalized;
+            }
+            return 'ADMIN_ONLY';
+        } catch {
+            return 'ADMIN_ONLY';
         }
     }
 
@@ -810,6 +842,123 @@ export class OrderUseCase {
                 await transaction.rollback();
             }
             console.error("Error en deleteOrder (use case):", error.message);
+            throw error;
+        }
+    }
+
+    public async claimOrder(cmp_uuid: string, ord_uuid: string, usr_uuid_driver: string, options?: QueryOptions) {
+        try {
+            if (!cmp_uuid || !ord_uuid) {
+                throw this.createHttpError("Debe proporcionar cmp_uuid y ord_uuid válidos.", 400);
+            }
+            if (!usr_uuid_driver) {
+                throw this.createHttpError("Debe proporcionar un identificador de chofer válido.", 401);
+            }
+
+            const mode = await this.getDriverAssignmentMode(cmp_uuid, options);
+            if (mode === 'ADMIN_ONLY') {
+                throw this.createHttpError(
+                    "La auto-asignación de pedidos por choferes no está habilitada para esta empresa.",
+                    403
+                );
+            }
+
+            const order = await this.orderRepository.findOrderById(cmp_uuid, ord_uuid, options);
+            if (!order) {
+                throw this.createHttpError("Pedido no encontrado", 404);
+            }
+
+            if (this.nonClaimableStatuses.includes(order.ord_status)) {
+                throw this.createHttpError(
+                    "No se puede tomar un pedido en estado entregado o cancelado.",
+                    409
+                );
+            }
+
+            if (order.usr_uuid_driver === usr_uuid_driver) {
+                return this.formatOrder(order);
+            }
+
+            const affectedCount = await this.orderRepository.claimOrderIfUnassigned(
+                cmp_uuid,
+                ord_uuid,
+                usr_uuid_driver,
+                this.nonClaimableStatuses,
+                options
+            );
+
+            if (affectedCount === 0) {
+                throw this.createHttpError("Este pedido ya fue tomado por otro chofer.", 409);
+            }
+
+            const updatedOrder = await this.orderRepository.findOrderById(cmp_uuid, ord_uuid, options);
+            if (!updatedOrder) {
+                throw this.createHttpError("Pedido no encontrado", 404);
+            }
+
+            return this.formatOrder(updatedOrder);
+        } catch (error: any) {
+            console.error("Error en claimOrder (use case):", error.message);
+            throw error;
+        }
+    }
+
+    public async releaseOrder(cmp_uuid: string, ord_uuid: string, usr_uuid_driver: string, options?: QueryOptions) {
+        try {
+            if (!cmp_uuid || !ord_uuid) {
+                throw this.createHttpError("Debe proporcionar cmp_uuid y ord_uuid válidos.", 400);
+            }
+            if (!usr_uuid_driver) {
+                throw this.createHttpError("Debe proporcionar un identificador de chofer válido.", 401);
+            }
+
+            const mode = await this.getDriverAssignmentMode(cmp_uuid, options);
+            if (mode === 'ADMIN_ONLY') {
+                throw this.createHttpError(
+                    "La liberación de pedidos por choferes no está habilitada para esta empresa.",
+                    403
+                );
+            }
+
+            const order = await this.orderRepository.findOrderById(cmp_uuid, ord_uuid, options);
+            if (!order) {
+                throw this.createHttpError("Pedido no encontrado", 404);
+            }
+
+            if (order.usr_uuid_driver !== usr_uuid_driver) {
+                throw this.createHttpError("Solo puedes liberar pedidos asignados a ti.", 403);
+            }
+
+            if (this.nonClaimableStatuses.includes(order.ord_status)) {
+                throw this.createHttpError(
+                    "No se puede liberar un pedido en estado entregado o cancelado.",
+                    409
+                );
+            }
+
+            const affectedCount = await this.orderRepository.releaseOrderByDriver(
+                cmp_uuid,
+                ord_uuid,
+                usr_uuid_driver,
+                this.nonClaimableStatuses,
+                options
+            );
+
+            if (affectedCount === 0) {
+                throw this.createHttpError(
+                    "No se pudo liberar el pedido porque su estado o asignación cambió.",
+                    409
+                );
+            }
+
+            const updatedOrder = await this.orderRepository.findOrderById(cmp_uuid, ord_uuid, options);
+            if (!updatedOrder) {
+                throw this.createHttpError("Pedido no encontrado", 404);
+            }
+
+            return this.formatOrder(updatedOrder);
+        } catch (error: any) {
+            console.error("Error en releaseOrder (use case):", error.message);
             throw error;
         }
     }
