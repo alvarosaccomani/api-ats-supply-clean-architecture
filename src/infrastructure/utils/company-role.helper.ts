@@ -6,6 +6,7 @@ const DRIVER_ONLY_ROLES = new Set(['DRIVER', 'CHOFER', 'REPARTIDOR']);
 const GLOBAL_ADMIN_ROLES = ['superadmin', 'sysadmin', 'root', 'admin', 'SYSADMIN', 'SUPERADMIN', 'ADMIN'];
 const SELLER_ROLE_KEYWORDS = ['SELLER', 'VENDEDOR', 'PREVENTA', 'COMERCIAL', 'VENTAS'];
 const NON_SELLER_PRIVILEGED_KEYWORDS = ['ADMIN', 'OWNER', 'DUEÑO', 'GERENTE', 'SYSADMIN', 'SUPERADMIN'];
+const ADMIN_OWNER_ROLE_KEYWORDS = ['ADMIN', 'OWNER', 'DUEÑO', 'DUENO', 'PROPIETARIO', 'GERENTE', 'SYSADMIN', 'SUPERADMIN', 'ROOT'];
 
 export function getAuthenticatedUserUuid(req: Request): string | null {
     return (req as any).user?.sub || (req as any).user?.usr_uuid || null;
@@ -70,4 +71,13 @@ export async function isSellerOnlyUserInCompany(usr_uuid: string, cmp_uuid: stri
     }
 
     return !(await hasGlobalAdminRole(usr_uuid));
+}
+
+export async function isAdminOrOwnerInCompany(usr_uuid: string, cmp_uuid: string): Promise<boolean> {
+    if (await hasGlobalAdminRole(usr_uuid)) {
+        return true;
+    }
+
+    const roleNames = await getCompanyRoleNames(usr_uuid, cmp_uuid);
+    return roleNames.some((name) => ADMIN_OWNER_ROLE_KEYWORDS.some((keyword) => name.includes(keyword)));
 }
