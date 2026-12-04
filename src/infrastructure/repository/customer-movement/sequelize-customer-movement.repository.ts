@@ -119,4 +119,16 @@ export class SequelizeCustomerMovementRepository implements CustomerMovementRepo
             throw error;
         }
     }
+
+    async deleteMovement(cmp_uuid: string, cusm_uuid: string, options?: QueryOptions): Promise<number> {
+        try {
+            return await SequelizeCustomerMovement.destroy({
+                where: { cmp_uuid, cusm_uuid },
+                transaction: options?.transaction
+            });
+        } catch (error: any) {
+            console.error("Error en deleteMovement (customer movement repository):", error.message);
+            throw error;
+        }
+    }
 }
