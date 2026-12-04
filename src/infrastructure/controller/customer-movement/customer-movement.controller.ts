@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { CustomerMovementUseCase } from "../../../application/customer-movement/customer-movement-use-case";
 import { getPaginationQuery, paginateDbResult } from "../../services/paginator.service";
+import { getAuthenticatedUserUuid, isSellerOnlyUserInCompany } from "../../utils/company-role.helper";
 import { Op } from "sequelize";
 
 export class CustomerMovementController {
@@ -109,10 +110,23 @@ export class CustomerMovementController {
 
     public async registerPaymentCtrl(req: Request, res: Response) {
         try {
-            const cmp_uuid = (req.body.cmp_uuid || (req as any).tenant?.cmp_uuid) as string;
-            const user = (req as any).user;
-            const usr_uuid = user?.sub || user?.usr_uuid;
+            const cmp_uuid = (req.body.cmp_uuid || req.params.cmp_uuid || (req as any).tenant?.cmp_uuid) as string;
+            const authenticatedUserUuid = getAuthenticatedUserUuid(req);
             const { cus_uuid, amount, ord_uuid, payment_method, receipt_number, notes } = req.body;
+
+            if (!authenticatedUserUuid) {
+                return res.status(401).json({
+                    success: false,
+                    message: "Usuario no autenticado."
+                });
+            }
+
+            if (cmp_uuid && await isSellerOnlyUserInCompany(authenticatedUserUuid, cmp_uuid)) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Los vendedores no tienen permiso para registrar cobranzas ni movimientos de cuenta corriente."
+                });
+            }
 
             if (!cmp_uuid || !cus_uuid) {
                 return res.status(400).json({
@@ -131,7 +145,7 @@ export class CustomerMovementController {
             const movement = await this.customerMovementUseCase.registerMovement({
                 cmp_uuid,
                 cus_uuid,
-                usr_uuid,
+                usr_uuid: authenticatedUserUuid,
                 cusm_type: 'PAYMENT_CREDIT',
                 cusm_amount: Number(amount),
                 ord_uuid: ord_uuid || null,
@@ -157,10 +171,23 @@ export class CustomerMovementController {
 
     public async insertCtrl(req: Request, res: Response) {
         try {
-            const cmp_uuid = (req.body.cmp_uuid || (req as any).tenant?.cmp_uuid) as string;
-            const user = (req as any).user;
-            const usr_uuid = user?.sub || user?.usr_uuid;
+            const cmp_uuid = (req.body.cmp_uuid || req.params.cmp_uuid || (req as any).tenant?.cmp_uuid) as string;
+            const authenticatedUserUuid = getAuthenticatedUserUuid(req);
             const { cus_uuid, type, amount, ord_uuid, payment_method, receipt_number, notes } = req.body;
+
+            if (!authenticatedUserUuid) {
+                return res.status(401).json({
+                    success: false,
+                    message: "Usuario no autenticado."
+                });
+            }
+
+            if (cmp_uuid && await isSellerOnlyUserInCompany(authenticatedUserUuid, cmp_uuid)) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Los vendedores no tienen permiso para registrar cobranzas ni movimientos de cuenta corriente."
+                });
+            }
 
             if (!cmp_uuid || !cus_uuid || !type) {
                 return res.status(400).json({
@@ -172,7 +199,7 @@ export class CustomerMovementController {
             const movement = await this.customerMovementUseCase.registerMovement({
                 cmp_uuid,
                 cus_uuid,
-                usr_uuid,
+                usr_uuid: authenticatedUserUuid,
                 cusm_type: type,
                 cusm_amount: Number(amount),
                 ord_uuid,
