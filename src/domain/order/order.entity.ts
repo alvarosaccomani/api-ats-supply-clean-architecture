@@ -65,5 +65,6 @@ export interface OrderUpdateData {
     ord_paidamount?: number;
     ord_requiresinvoice?: boolean;
     ord_notes?: string | null;
+    change_reason?: string | null;
     details?: OrderDetailCreateInput[];
 }
